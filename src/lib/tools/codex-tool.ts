@@ -4,7 +4,7 @@ import { findCommand, commandVersion } from '../../utils/find-command.js';
 import { parse } from 'smol-toml';
 import { backupsRoot, readTextFile } from '../core/safe-write.js';
 import { applyConfigEdits, restoreConfigEdits, parseConfigObject, canonicalConfigPath } from '../core/config-transaction.js';
-import { validateToml, upsertTomlTableKey, upsertTopLevelTomlKey, removeTopLevelTomlKey, removeTomlTable as removeSharedTomlTable } from '../core/toml-edit.js';
+import { validateToml, upsertTomlTableKey, upsertTopLevelTomlKey, removeTopLevelTomlKey, removeTomlTablesWhere, inlineToml } from '../core/toml-edit.js';
 import { capContextWindow, fetchModelLimits, isRecord } from './openai-compat-tool.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -97,7 +97,7 @@ export class CodexTool implements ITool {
 
   clearModelConfig(): void {
     const files = codexTransactionFiles();
-    if (!restoreConfigEdits(this.name, files) && files.some(file => fs.existsSync(file))) {
+    if (!restoreConfigEdits(this.name, files, { reconcile: reconcileCodexConfig }) && files.some(file => fs.existsSync(file))) {
       throw new Error('No restoration record for Codex. Configuration is unchanged; remove legacy credentials manually or recover a known backup.');
     }
   }
@@ -135,7 +135,7 @@ export class CodexTool implements ITool {
         if (next === undefined) throw new Error('Recorded Codex profile file is missing. Restore before retrying.');
         return next;
       } })),
-    ], { extend: true });
+    ], { extend: true, reconcile: reconcileCodexConfig });
   }
 
   async unloadConfig(): Promise<void> { this.clearModelConfig(); }
@@ -405,10 +405,73 @@ function normalizeToml(content: string): string {
 
 function escapeTomlString(value: string): string { return JSON.stringify(value).slice(1, -1); }
 
+function removeCodexPaths(content: string, paths: Set<string>): string {
+  // 表尾可能有用户追加的注释；重建 provider 时也必须保留。
+  return removeTomlTablesWhere(content, name => paths.has(name) || [...paths].some(key => name.startsWith(key + '.')), true);
+}
+
+// 仅协调主配置。凭据、模型目录和导出的配置档仍要求整份文件匹配。
+function reconcileCodexConfig(file: string, current: string, original: string | null, applied: string): string | null | undefined {
+  if (file !== canonicalConfigPath(CODEX_CONFIG_FILE)) return undefined;
+  try {
+    const before = validateToml(original ?? '');
+    const written = validateToml(applied);
+    const restored = validateToml(current);
+    const providers = new Set([PROVIDER_NAME]);
+    for (const config of [written, restored]) {
+      if (isRecord(config.model_providers)) {
+        for (const name of Object.keys(config.model_providers)) if (name.startsWith('qnaigc-')) providers.add(name);
+      }
+    }
+    // 包含接入时删除的键、跟随主模型的各槽位，以及含凭据的完整 provider 子树。
+    const managed: [string, string[]][] = [
+      ['', ['model', 'model_provider', 'model_catalog_json', 'review_model', 'cli_auth_credentials_store', 'profile', 'forced_login_method']],
+      ['agents', ['default_subagent_model']],
+      ['memories', ['extract_model', 'consolidation_model']],
+      ['profiles', [PROFILE_NAME]],
+      ['model_providers', [...providers]],
+    ];
+    const remove = new Set<string>();
+    const replace: [string, string, string][] = [];
+    for (const [table, keys] of managed) {
+      const prior = table ? before[table] : before;
+      const expected = table ? written[table] : written;
+      const actual = table ? restored[table] : restored;
+      if (prior !== undefined && !isRecord(prior) || expected !== undefined && !isRecord(expected) || actual !== undefined && !isRecord(actual)) return undefined;
+      for (const key of keys) {
+        if (!isDeepStrictEqual(actual?.[key], expected?.[key])) return undefined;
+        if (isDeepStrictEqual(prior?.[key], expected?.[key])) continue;
+        if (!actual) return undefined;
+        if (prior?.[key] === undefined) {
+          delete actual[key];
+          remove.add(table ? table + '.' + key : key);
+        } else {
+          actual[key] = prior[key];
+          replace.push([table, key, inlineToml(prior[key])]);
+        }
+      }
+      if (table && !prior && actual && !Object.keys(actual).length && expected) {
+        delete restored[table];
+        remove.add(table);
+      }
+    }
+    // 只在当前文本上撤销托管字段，最后按解析结果校验没有误改其他字段。
+    let next = removeCodexPaths(current, remove);
+    for (const [table, key, value] of replace) {
+      next = table ? upsertTomlTableKey(next, table, key, value) : upsertTopLevelTomlKey(next, key, value);
+    }
+    if (!isDeepStrictEqual(validateToml(next), restored)) return undefined;
+    return original === null && !next.trim() ? null : next;
+  } catch {
+    // 无法证明安全时保留事务记录，也不暴露解析错误中的配置内容。
+    return undefined;
+  }
+}
+
 export function mergeCodexConfig(existing: string, baseUrl: string, model: string, catalogPath: string): string {
   const newline = existing.includes('\r\n') ? '\r\n' : '\n';
   validateToml(existing);
-  let content = removeSharedTomlTable(removeSharedTomlTable(existing, 'model_providers.qnaigc'), 'profiles.qn-gpt');
+  let content = removeCodexPaths(existing, new Set(['model_providers.qnaigc', 'profiles.qn-gpt']));
   // 新版 Codex 使用顶层路由；接入时不锁定全局登录方式，允许用户之后切回官方登录。
   content = removeTopLevelTomlKey(content, 'profile');
   content = removeTopLevelTomlKey(content, 'forced_login_method');
@@ -439,7 +502,7 @@ export function mergeCodexProfiles(content: string, profiles: { name: string; ap
     const id = codexProviderName(profile.name);
     const entry = existing[id];
     if (Object.hasOwn(existing, id) && (!managedProviders.has(id) || !isRecord(entry) || entry.name !== 'Qiniu (' + profile.name + ')')) throw new Error('Codex profile provider name conflicts with an existing provider.');
-    next = removeSharedTomlTable(next, 'model_providers.' + id);
+    next = removeCodexPaths(next, new Set(['model_providers.' + id]));
     next += '\n[model_providers.' + id + ']\nname = ' + JSON.stringify('Qiniu (' + profile.name + ')') + '\nbase_url = ' + JSON.stringify(profile.baseUrl.replace(/\/+$/, '') + '/bypass/openai/v1') + '\nexperimental_bearer_token = ' + JSON.stringify(profile.apiKey) + '\nwire_api = "responses"\n';
   }
   validateToml(next); return next;

@@ -118,7 +118,7 @@ function rawremoveTopLevelTomlKey(content: string, key: string): string {
 }
 
 // 删除表名满足条件的所有表（含其下的键）
-function rawremoveTomlTablesWhere(content: string, match: (name: string) => boolean): string {
+function rawremoveTomlTablesWhere(content: string, match: (name: string) => boolean, keepComments: boolean): string {
   const newline = content.includes('\r\n') ? '\r\n' : '\n';
   const result: string[] = [];
   let skipping = false;
@@ -133,6 +133,7 @@ function rawremoveTomlTablesWhere(content: string, match: (name: string) => bool
       if (arrayScope && skipping) throw new Error('Array table editing requires an explicit element selection.');
       if (skipping) continue;
     }
+    if (skipping && keepComments && line.trimStart().startsWith('#')) result.push(line);
     if (!skipping) {
       const trimmed = line.trim();
       if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('[') || arrayScope) { result.push(line); continue; }
@@ -247,7 +248,7 @@ function rawupsertTomlTableKey(content: string, tableName: string, key: string, 
   return lines.join(newline);
 }
 
-function inlineToml(value: unknown): string {
+export function inlineToml(value: unknown): string {
   if (Array.isArray(value)) return '[' + value.map(inlineToml).join(', ') + ']';
   if (value && typeof value === 'object' && !(value instanceof Date)) {
     return '{ ' + Object.entries(value).map(([key, child]) => '"' + escapeTomlString(key) + '" = ' + inlineToml(child)).join(', ') + ' }';
@@ -320,8 +321,8 @@ export function upsertTopLevelTomlKey(content: string, key: string, rawValue: st
 export function removeTopLevelTomlKey(content: string, key: string): string {
   return checked(content, () => rawremoveTopLevelTomlKey(content, key));
 }
-export function removeTomlTablesWhere(content: string, match: (name: string) => boolean): string {
-  return checked(content, () => rawremoveTomlTablesWhere(content, match));
+export function removeTomlTablesWhere(content: string, match: (name: string) => boolean, keepComments = false): string {
+  return checked(content, () => rawremoveTomlTablesWhere(content, match, keepComments));
 }
 export function upsertTomlTableKey(content: string, tableName: string, key: string, rawValue: string): string {
   return checked(content, () => rawupsertTomlTableKey(content, tableName, key, rawValue));
