@@ -79,7 +79,7 @@ function matchesKey(line: string, key: string): boolean {
 // 读取顶层键的原始值文本（如 '"gpt-5"'），不存在时返回 undefined
 export function getTopLevelTomlValue(content: string, key: string): string | undefined {
   validateToml(content);
-  const lines = statementLines(content);
+  const lines = statementLines(content, content.includes('\r\n') ? '\r\n' : '\n');
   const end = topLevelEnd(lines);
   for (let i = 0; i < end; i++) {
     const trimmed = lines[i].trim();
@@ -117,10 +117,24 @@ function rawremoveTopLevelTomlKey(content: string, key: string): string {
   return lines.filter((line, i) => i >= end || !matchesKey(line, key)).join(newline);
 }
 
+// 只有 # 前是完整语句时才保留尾注，避免把凭据字符串中的 # 及其后内容当作注释。
+function removedComment(line: string): string | undefined {
+  if (line.trimStart().startsWith('#')) return line;
+  for (let at = line.indexOf('#'); at >= 0; at = line.indexOf('#', at + 1)) {
+    try { parse(line.slice(0, at)); return line.slice(at); }
+    catch { /* 字符串或多行值尚未结束。 */ }
+  }
+  return undefined;
+}
+
 // 删除表名满足条件的所有表（含其下的键）
-function rawremoveTomlTablesWhere(content: string, match: (name: string) => boolean): string {
+function rawremoveTomlTablesWhere(content: string, match: (name: string) => boolean, keepComments: boolean): string {
   const newline = content.includes('\r\n') ? '\r\n' : '\n';
   const result: string[] = [];
+  function preserveComment(line: string) {
+    const comment = keepComments && removedComment(line);
+    if (comment) result.push(comment);
+  }
   let skipping = false;
   let scope = '';
   let arrayScope = false;
@@ -131,15 +145,15 @@ function rawremoveTomlTablesWhere(content: string, match: (name: string) => bool
       arrayScope = line.trim().startsWith('[[');
       skipping = !!name && match(name);
       if (arrayScope && skipping) throw new Error('Array table editing requires an explicit element selection.');
-      if (skipping) continue;
     }
-    if (!skipping) {
+    if (skipping) preserveComment(line);
+    else {
       const trimmed = line.trim();
       if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('[') || arrayScope) { result.push(line); continue; }
       const equals = assignmentEquals(line);
       const name = canonicalTableName(line.slice(0, equals).trim());
       const full = scope ? `${scope}.${name}` : name;
-      if (match(full)) continue;
+      if (match(full)) { preserveComment(line); continue; }
       const value = parse('value = ' + line.slice(equals + 1)).value;
       let changed = false;
       const prune = (current: unknown, prefix: string): void => {
@@ -153,6 +167,7 @@ function rawremoveTomlTablesWhere(content: string, match: (name: string) => bool
       };
       prune(value, full);
       if (changed && value && typeof value === 'object') {
+        preserveComment(line);
         // 内联父表是封闭的；改为点号子键，允许后续追加被替换的子表。
         for (const [key, child] of Object.entries(value)) {
           result.push(`${line.slice(0, equals).trim()}."${escapeTomlString(key)}" = ${inlineToml(child)}`);
@@ -247,7 +262,7 @@ function rawupsertTomlTableKey(content: string, tableName: string, key: string, 
   return lines.join(newline);
 }
 
-function inlineToml(value: unknown): string {
+export function inlineToml(value: unknown): string {
   if (Array.isArray(value)) return '[' + value.map(inlineToml).join(', ') + ']';
   if (value && typeof value === 'object' && !(value instanceof Date)) {
     return '{ ' + Object.entries(value).map(([key, child]) => '"' + escapeTomlString(key) + '" = ' + inlineToml(child)).join(', ') + ' }';
@@ -320,8 +335,8 @@ export function upsertTopLevelTomlKey(content: string, key: string, rawValue: st
 export function removeTopLevelTomlKey(content: string, key: string): string {
   return checked(content, () => rawremoveTopLevelTomlKey(content, key));
 }
-export function removeTomlTablesWhere(content: string, match: (name: string) => boolean): string {
-  return checked(content, () => rawremoveTomlTablesWhere(content, match));
+export function removeTomlTablesWhere(content: string, match: (name: string) => boolean, keepComments = false): string {
+  return checked(content, () => rawremoveTomlTablesWhere(content, match, keepComments));
 }
 export function upsertTomlTableKey(content: string, tableName: string, key: string, rawValue: string): string {
   return checked(content, () => rawupsertTomlTableKey(content, tableName, key, rawValue));

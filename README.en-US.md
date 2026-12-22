@@ -265,7 +265,9 @@ The endpoint and authentication token are restored as a pair. Editing only one a
 
 ### 🔧 Codex Configuration
 
-Codex uses a shared transaction for config.toml, auth.json and the model catalog. MCP, sandbox options and other providers are preserved. Originals are backed up and restored byte-for-byte on unload; external edits block replacement. Selected non-GPT models receive catalog metadata alongside the built-in GPT entries. Loading removes the obsolete top-level profile selector, selects Qiniu through root settings, and sets file credential storage and API login to match auth.json. Other profile definitions remain; unloading restores the original selection and authentication settings. This layer adds no multi-profile or model-slot features.
+Codex uses a shared transaction for config.toml, auth.json and the model catalog. MCP, sandbox options and other providers are preserved. Coding Helper backs up the originals before the first load. If nothing changes externally, unloading restores the original files byte for byte. Reloading and unloading preserve unrelated edits to `config.toml`, such as changes to approval policies or MCP settings. Both operations stop if managed model, provider or login settings conflict, or if `auth.json`, the model catalog or an exported profile differs from its recorded snapshot. Keep the recovery records, save your edits separately and restore the indicated file from a trusted backup before retrying.
+
+Selected non-GPT models receive catalog metadata alongside the built-in GPT entries. Loading removes the obsolete top-level profile selector, selects Qiniu through root settings, and sets file credential storage and API login to match auth.json. Other profile definitions remain; unloading restores the original selection and authentication settings. This layer adds no multi-profile or model-slot features.
 
 ### 🔧 CodeBuddy Configuration
 

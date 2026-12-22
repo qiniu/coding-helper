@@ -459,6 +459,7 @@
   "tool_failure_unrecorded": "No restoration record is available. Recover a known backup or remove legacy credentials manually before retrying; keep any remaining recovery records.",
   "tool_failure_recovery": "Restoration metadata or an interrupted write requires recovery. Keep the files and recovery records; restore a known backup before retrying.",
   "tool_failure_path": "The configuration path changed. Switch back to the recorded path and unload that configuration before switching paths.",
+  "codex_file_changed": "~/.codex/{{file}} changed since loading. Keep recovery records, back up the current file and restore the last loaded version from a trusted backup before retrying.",
   "tool_failure_changed": "Managed configuration changed. Restore a known backup to the recorded state before retrying; keep recovery records.",
   "tool_failure_conflict": "Configuration ownership or names conflict. Choose another profile/name or recover the recorded configuration before retrying.",
   "tool_failure_protected": "The target is protected by a symlink or read-only setting. Check the path and protection settings before retrying; keep recovery records.",
