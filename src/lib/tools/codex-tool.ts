@@ -1,3 +1,5 @@
+import { readResponsesStream } from './codex-responses.js';
+export { isCodexCompatibleStream } from './codex-responses.js';
 import { slotModel } from '../core/model-slots.js';
 import { stateStore } from '../core/state-store.js';
 import { findCommand, commandVersion } from '../../utils/find-command.js';
@@ -150,19 +152,7 @@ export class CodexTool implements ITool {
         await response.body?.cancel().catch(() => {});
         return 'quick_model_incompatible';
       }
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder();
-      let text = '', size = 0;
-      try {
-        while (size <= 65536) {
-          const chunk = await reader.read();
-          if (chunk.done) break;
-          size += chunk.value.length;
-          if (size > 65536) return 'quick_model_incompatible';
-          text += decoder.decode(chunk.value, { stream: true });
-          if (isCodexCompatibleStream(text)) return undefined;
-        }
-      } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
+      if (!await readResponsesStream(response.body)) return undefined;
     } catch { /* 网络和非标准流都不能冒充模型兼容。 */ }
     return 'quick_model_incompatible';
   }
@@ -202,28 +192,6 @@ function activeCodexProvider(content: string): string {
   const url = new URL(baseUrl);
   if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) throw new Error('Invalid active Codex provider URL.');
   return url.toString().replace(/\/+$/, '');
-}
-
-export function isCodexCompatibleStream(text: string): boolean {
-  let completed = false;
-  for (const line of text.split(/\r?\n/)) {
-    if (!line.startsWith('data:')) continue;
-    const data = line.slice(5).trim();
-    if (!data || data === '[DONE]') continue;
-    try {
-      const event: unknown = JSON.parse(data);
-      if (!isRecord(event) || typeof event.type !== 'string') return false;
-      if (['response.failed', 'error'].includes(event.type)) return false;
-      if (event.type === 'response.incomplete') {
-        const response = isRecord(event.response) ? event.response : undefined;
-        const details = response && isRecord(response.incomplete_details) ? response.incomplete_details : undefined;
-        if (details?.reason !== 'max_output_tokens') return false;
-        completed = true;
-      }
-      if (event.type === 'response.completed') completed = true;
-    } catch { return false; }
-  }
-  return completed;
 }
 
 export function buildCodexConfig(_existing: string, baseUrl?: string, model?: string, catalogPath?: string): string {
