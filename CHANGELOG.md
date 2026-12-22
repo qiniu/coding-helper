@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.7.0] - 2026-12-22
+
+### 更新内容
+* fix(codex): validate Responses streams and surface safe preflight diagnostics by @krisxia0506 in https://github.com/qiniu/coding-helper/pull/153
+* feat(codex): default to GPT-6.3 Astra by @krisxia0506 in https://github.com/qiniu/coding-helper/pull/155
+* fix(codex): preserve unrelated configuration edits when switching models by @krisxia0506 in https://github.com/qiniu/coding-helper/pull/154
+* feat(codex): offer to back up and overwrite conflicting settings by @krisxia0506 in https://github.com/qiniu/coding-helper/pull/156
+
+
+**Full Changelog**: https://github.com/qiniu/coding-helper/compare/v0.6.0...v0.7.0
+
 ## [0.6.0] - 2026-11-06
 
 ### 更新内容
