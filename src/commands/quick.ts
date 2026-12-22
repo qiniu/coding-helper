@@ -1,3 +1,4 @@
+import { checkToolModel } from '../lib/core/model-check.js';
 import { parseContextSize } from '../lib/core/context.js';
 import { configManager, type ModelConfig } from '../lib/config.js';
 import { i18n, t } from '../lib/i18n.js';
@@ -86,14 +87,19 @@ export async function quickCommand(target: string, rest: string[], options: Quic
         : tool.checkModel ? [saved && (!available.includes(saved) || capable === undefined || capable.has(saved)) ? saved : undefined, tool.defaultModel, 'model' in pick ? pick.model : undefined]
         : ['model' in pick ? pick.model : undefined];
       let model: string | undefined;
+      let firstFailure: string | undefined;
       for (const candidate of [...new Set(candidates.filter((value): value is string => !!value))]) {
-        if (!await tool.checkModel?.(candidate, { apiKey, baseUrl })) { model = candidate; break; }
+        const reason = await checkToolModel(tool, candidate, { apiKey, baseUrl });
+        if (!reason) { model = candidate; break; }
+        firstFailure ??= reason;
       }
-      if (!model) { results.push({ tool, status: 'skipped', reason: 'quick_model_incompatible' }); continue; }
+      if (!model) { results.push({ tool, status: 'skipped', reason: firstFailure ?? 'quick_model_incompatible' }); continue; }
       plans.push({ tool, model, models: { ...modelConfigFor(tool, model, savedModels), slotModels: savedModels.slotModels } });
     }
-    const account = await checkAccountStatus(apiKey, baseUrl, plans.map(plan => plan.model));
-    if (account.usable === false) throw new Error(describeAccountStatus(account));
+    if (plans.length) {
+      const account = await checkAccountStatus(apiKey, baseUrl, plans.map(plan => plan.model));
+      if (account.usable === false) throw new Error(describeAccountStatus(account));
+    }
     const perform = async (): Promise<ToolResult[]> => {
       const applied: ToolResult[] = [];
       for (const { tool, models } of plans) {

@@ -1,3 +1,4 @@
+import { checkToolModel, modelFailureMessage } from '../../core/model-check.js';
 import ora from 'ora';
 import { t } from '../../i18n.js';
 import { configManager } from '../../config.js';
@@ -32,10 +33,14 @@ export async function editToolModels(tool: ITool, from?: PlanItem, options: { st
   let builtin = canBuiltin && (from ? from.builtin === true : saved.claudeCode?.useDefaultModels === true);
   // 首次进入一律聚焦主模型，回车直接打开模型选择；改过一项之后才聚焦「保存」
   let last: string = MAIN;
+  let validationError: string | undefined;
 
   while (true) {
     // 使用内置模型时各项由 Claude Code 决定，换一句说明
     uiRenderer.renderPage(title, options.step, builtin ? t('slots_builtin_subtitle') : slots.length ? t('slots_subtitle') : undefined);
+    // 重绘会清除 spinner，保留失败提示直到用户再次选择。
+    if (validationError) uiRenderer.renderError(validationError);
+    validationError = undefined;
     const builtinValue = theme.value(t('slots_builtin_value'));
     const entries: MenuEntry<string>[] = [
       {
@@ -101,22 +106,19 @@ export async function editToolModels(tool: ITool, from?: PlanItem, options: { st
         ...(selectedMain !== original ? [selectedMain] : []),
         ...slots.filter(slot => (overrides[slot.id] || selectedMain) !== (originalOverrides[slot.id] || original)).map(slot => overrides[slot.id] || selectedMain),
       ])];
-      let rejected = false;
       const connection = configManager.getConnection(tool.name);
       if (tool.checkModel) for (const model of changed) {
         const spinner = ora({ text: t('model_checking', { tool: tool.displayName, model }), indent: 2 }).start();
-        let reason: string | undefined;
-        try { reason = await tool.checkModel(model, { apiKey: connection.apiKey ?? '', baseUrl: connection.baseUrl }); }
-        catch { reason = 'quick_model_incompatible'; }
+        const reason = await checkToolModel(tool, model, { apiKey: connection.apiKey ?? '', baseUrl: connection.baseUrl });
         if (reason) {
-          spinner.fail(t(reason, { tool: tool.displayName, model }));
+          spinner.stop();
+          validationError = modelFailureMessage(reason);
           last = slots.find(slot => overrides[slot.id] === model)?.id ?? MAIN;
-          rejected = true;
           break;
         }
         spinner.succeed(t('model_compatible', { tool: tool.displayName, model }));
       }
-      if (rejected) continue;
+      if (validationError) continue;
       return { ...planForTool(tool, main, overrides), connection };
     }
 

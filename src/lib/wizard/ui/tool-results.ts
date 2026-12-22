@@ -1,3 +1,4 @@
+import { isModelFailure, modelFailureMessage } from '../../core/model-check.js';
 import type { ToolResult } from '../../core/tool-service.js';
 import { t } from '../../i18n.js';
 import { uiRenderer } from './ui-renderer.js';
@@ -11,7 +12,7 @@ const SAFE_REASON_KEYS = new Set(['apikey_not_set', 'setup_preview_unsupported',
 // 保留可操作的恢复提示；未知解析异常可能包含旧凭据，不将原文带入终端。
 export function safeToolFailureReason(reason?: string, fallback = 'tool_config_load_failed'): string {
   if (!reason) return fallback;
-  if (SAFE_REASON_KEYS.has(reason)) return reason;
+  if (isModelFailure(reason) || SAFE_REASON_KEYS.has(reason)) return reason;
   if (/^(?:SyntaxError: ?)?(?:Unexpected|Expected .*?(?:property|token|document))|YAMLException|YAMLParseError|Invalid (?:JSON|YAML|TOML)/i.test(reason)) return fallback;
   if (/no restoration record/i.test(reason)) return 'tool_failure_unrecorded';
   if (/legacy.*state|requires recovery|rollback failed|recovery failed|interrupted (?:write|transaction)|restoration.*(?:invalid|incomplete|inconsistent)|invalid.*(?:state|transaction)|conflicting restoration records/i.test(reason)) return 'tool_failure_recovery';
@@ -35,6 +36,11 @@ export function renderToolResults(results: ToolResult[], apiKey?: string, previe
     if (status === 'success') {
       uiRenderer.renderSuccess(t(preview ? 'setup_preview_ready' : 'tool_config_loaded', { tool: tool.displayName }));
       if (!preview) for (const note of tool.getLoadConfigNotes?.() ?? []) uiRenderer.renderHint(note);
+    }
+    else if (reason && isModelFailure(reason)) {
+      const message = `${tool.displayName}: ${modelFailureMessage(reason)}`;
+      if (status === 'skipped') uiRenderer.renderHint(message);
+      else uiRenderer.renderError(message);
     }
     else if (status === 'skipped') uiRenderer.renderHint(`${tool.displayName}: ${t(reason ?? '')}`);
     else {

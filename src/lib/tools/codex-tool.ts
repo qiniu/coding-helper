@@ -1,3 +1,4 @@
+import { readResponsesStream } from './codex-responses.js';
 import { slotModel } from '../core/model-slots.js';
 import { stateStore } from '../core/state-store.js';
 import { findCommand, commandVersion } from '../../utils/find-command.js';
@@ -16,6 +17,8 @@ import { DEFAULT_ENDPOINT, getBaseUrl, isQiniuBaseUrl } from '../endpoints.js';
 import { t } from '../i18n.js';
 import { uiRenderer } from '../wizard/ui/ui-renderer.js';
 import { promptHelper } from '../wizard/ui/prompt-helper.js';
+
+export { isCodexCompatibleStream } from './codex-responses.js';
 
 const CODEX_DIR = path.join(os.homedir(), '.codex');
 const CODEX_CONFIG_FILE = path.join(CODEX_DIR, 'config.toml');
@@ -141,30 +144,24 @@ export class CodexTool implements ITool {
   async unloadConfig(): Promise<void> { this.clearModelConfig(); }
 
   async checkModel(model: string, connection: { apiKey: string; baseUrl: string }): Promise<string | undefined> {
+    const signal = AbortSignal.timeout(60000);
     try {
-      const response = await fetch(`${connection.baseUrl}/bypass/openai/v1/responses`, {
-        method: 'POST', headers: { Authorization: `Bearer ${connection.apiKey}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model, input: 'hi', max_output_tokens: 16, stream: true }), signal: AbortSignal.timeout(60000),
+      const response = await fetch(`${connection.baseUrl.replace(/\/+$/, '')}/bypass/openai/v1/responses`, {
+        method: 'POST', redirect: 'manual', signal,
+        headers: { Authorization: `Bearer ${connection.apiKey}`, 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+        body: JSON.stringify({ model, input: 'hi', max_output_tokens: 16, stream: true, store: false }),
       });
-      if (!response.ok || !response.body) {
+      const mediaType = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
+      if (!response.ok || !response.body || mediaType !== 'text/event-stream') {
         await response.body?.cancel().catch(() => {});
-        return 'quick_model_incompatible';
+        if (!response.ok) return `codex_http_${response.status}`;
+        return response.body ? 'codex_not_sse' : 'codex_empty_body';
       }
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder();
-      let text = '', size = 0;
-      try {
-        while (size <= 65536) {
-          const chunk = await reader.read();
-          if (chunk.done) break;
-          size += chunk.value.length;
-          if (size > 65536) return 'quick_model_incompatible';
-          text += decoder.decode(chunk.value, { stream: true });
-          if (isCodexCompatibleStream(text)) return undefined;
-        }
-      } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
-    } catch { /* 网络和非标准流都不能冒充模型兼容。 */ }
-    return 'quick_model_incompatible';
+      return await readResponsesStream(response.body);
+    } catch (error) {
+      return signal.aborted || (error instanceof Error && ['TimeoutError', 'AbortError'].includes(error.name))
+        ? 'codex_timeout' : 'codex_network';
+    }
   }
 
   async runModelConfigFlow(): Promise<boolean> {
@@ -202,28 +199,6 @@ function activeCodexProvider(content: string): string {
   const url = new URL(baseUrl);
   if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) throw new Error('Invalid active Codex provider URL.');
   return url.toString().replace(/\/+$/, '');
-}
-
-export function isCodexCompatibleStream(text: string): boolean {
-  let completed = false;
-  for (const line of text.split(/\r?\n/)) {
-    if (!line.startsWith('data:')) continue;
-    const data = line.slice(5).trim();
-    if (!data || data === '[DONE]') continue;
-    try {
-      const event: unknown = JSON.parse(data);
-      if (!isRecord(event) || typeof event.type !== 'string') return false;
-      if (['response.failed', 'error'].includes(event.type)) return false;
-      if (event.type === 'response.incomplete') {
-        const response = isRecord(event.response) ? event.response : undefined;
-        const details = response && isRecord(response.incomplete_details) ? response.incomplete_details : undefined;
-        if (details?.reason !== 'max_output_tokens') return false;
-        completed = true;
-      }
-      if (event.type === 'response.completed') completed = true;
-    } catch { return false; }
-  }
-  return completed;
 }
 
 export function buildCodexConfig(_existing: string, baseUrl?: string, model?: string, catalogPath?: string): string {

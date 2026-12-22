@@ -1,3 +1,4 @@
+import { checkToolModel } from '../../core/model-check.js';
 import ora from 'ora';
 import chalk from 'chalk';
 import { configManager } from '../../config.js';
@@ -58,7 +59,13 @@ async function validate(items: PlanItem[]): Promise<ToolResult[]> {
       const selected = item.tool.name === 'codebuddy' ? item.models?.codeBuddyModels
         : item.tool.name === 'workbuddy' ? item.models?.workbuddyModels : undefined;
       const models = [...new Set([item.main, ...Object.values(item.overrides ?? {}), ...(selected ?? [])].filter((model): model is string => !!model))];
-      for (const model of models) if (await item.tool.checkModel?.(model, { apiKey: item.connection.apiKey, baseUrl: item.connection.baseUrl })) throw new Error();
+      for (const model of models) {
+        const reason = await checkToolModel(item.tool, model, { apiKey: item.connection.apiKey, baseUrl: item.connection.baseUrl });
+        if (reason) {
+          failures.push({ tool: item.tool, status: 'failed', reason });
+          break;
+        }
+      }
     } catch { failures.push({ tool: item.tool, status: 'failed', reason: 'plan_validation_failed' }); }
   }
   return failures.length ? items.map(item => failures.find(result => result.tool === item.tool) ?? { tool: item.tool, status: 'skipped', reason: 'plan_validation_cancelled' }) : [];

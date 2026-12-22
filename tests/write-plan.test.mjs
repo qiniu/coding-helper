@@ -47,3 +47,63 @@ test('tool names cannot collide with confirmation actions',{skip:process.platfor
  const source=`import {i18n} from './dist/lib/i18n.js';import {isPreview,safeWriteFile} from './dist/lib/core/safe-write.js';import {confirmAndWrite} from './dist/lib/wizard/ui/write-plan.js';i18n.init('en_US');let writes=0,edits=0;const tool={name:'write',displayName:'write',supportsPreview:true,loadConfig:async()=>{if(!isPreview())writes++;safeWriteFile(process.env.HOME+'/client.json','{}');}};await confirmAndWrite('CONTROL_READY',[{tool,changes:[],connection:{apiKey:'fake',baseUrl:'https://example.com',endpoint:'china'}}],[],{edit:async item=>{edits++;return item;}});console.log('COUNTS',writes,edits);`;
  const out=await runPrompt(source,[[/Confirm[\s\S]*?Esc back/,'\r']]);assert.match(out,/COUNTS 1 0/);
 });
+
+test('Codex model switch rechecks before writing and preserves the old setup on either failure', { skip: process.platform === 'win32' }, async () => {
+  const source = (failAt) => `
+    import assert from 'node:assert/strict';
+    import fs from 'node:fs';
+    import path from 'node:path';
+    import { parse } from 'smol-toml';
+    import { CodexTool } from './dist/lib/tools/codex-tool.js';
+    import { configManager } from './dist/lib/config.js';
+    import { i18n } from './dist/lib/i18n.js';
+    import { planForTool } from './dist/lib/wizard/flows/model-pick-flow.js';
+    import { confirmAndWrite } from './dist/lib/wizard/ui/write-plan.js';
+    const failAt = ${failAt};
+    i18n.init('zh_CN');
+    const tool = new CodexTool();
+    const before = 'openai/gpt-6.2-astra', after = 'openai/gpt-6.3-astra';
+    const connection = { endpoint: 'international', apiKey: 'fake-private-token', baseUrl: 'https://api.modelink.ai' };
+    let probes = 0;
+    globalThis.fetch = async (url, options) => {
+      if (!url.endsWith('/responses')) return new Response('{"data":[]}');
+      assert.equal(JSON.parse(options.body).model, after);
+      if (++probes === failAt) return new Response('private-body fake-private-token', { status: 429 });
+      return new Response('event: response.completed\\ndata: {"type":\\ndata: "response.completed","response":{"status":"completed"}}\\n\\n', { headers: { 'content-type': 'text/event-stream' } });
+    };
+    configManager.setModels({ codexModel: before });
+    await tool.loadConfig('old-key', connection.baseUrl, { codexModel: before });
+    const item = { ...planForTool(tool, after, {}), connection };
+    assert.equal(item.changes.length, 4);
+    const snapshot = () => Object.fromEntries(['.codex/config.toml', '.codex/auth.json', '.codex/model-catalogs/qnaigc.json',
+      '.coding-helper/config.yaml', '.coding-helper/state.json'].map(file => [file, fs.readFileSync(path.join(process.env.HOME, file), 'utf8')]));
+    const original = snapshot();
+    const result = await confirmAndWrite('CHECK_CODEX', [item]);
+    assert.equal(probes, failAt || 2);
+    if (!failAt) {
+      assert.equal(result[0].status, 'success');
+      const updated = parse(snapshot()['.codex/config.toml']);
+      for (const model of [updated.model, updated.review_model, updated.agents.default_subagent_model,
+          updated.memories.extract_model, updated.memories.consolidation_model, configManager.getModels().codexModel]) {
+        assert.equal(model, after);
+      }
+      console.log('SWITCHED');
+    } else {
+      if (failAt === 1) assert.equal(result, 'back');
+      else {
+        assert.equal(result[0].status, 'failed');
+        assert.equal(result[0].reason, 'codex_http_429');
+        assert.equal(process.exitCode, 1);
+        process.exitCode = 0;
+      }
+      assert.deepEqual(snapshot(), original);
+      console.log('UNCHANGED');
+    }
+  `;
+  for (const failAt of [0, 1, 2]) {
+    const output = await runPrompt(source(failAt), [['写入这 1 个工具', failAt === 1 ? '\x1b' : '\r']], 120);
+    if (failAt) assert.match(output, /HTTP 429.*配额/);
+    assert.match(output, failAt ? /UNCHANGED/ : /SWITCHED/);
+    assert.doesNotMatch(output, /private-body|fake-private-token|old-key/);
+  }
+});
