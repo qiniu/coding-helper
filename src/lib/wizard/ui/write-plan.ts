@@ -1,5 +1,4 @@
 import { checkToolModel } from '../../core/model-check.js';
-import { confirmCodexOverwrite } from './codex-overwrite.js';
 import ora from 'ora';
 import chalk from 'chalk';
 import { configManager } from '../../config.js';
@@ -12,6 +11,7 @@ import { t } from '../../i18n.js';
 import { logger, withQuietLogs } from '../../../utils/logger.js';
 import { padVisible, stripAnsi, truncate, visibleWidth } from '../../../utils/string-width.js';
 import { uiRenderer, type StepInfo } from './ui-renderer.js';
+import { confirmCodexOverwrite } from './codex-overwrite.js';
 import { checkPrompt, menuPrompt, type MenuEntry } from './prompts.js';
 import { renderToolResults, safeToolFailureReason } from './tool-results.js';
 import { theme } from './theme.js';
@@ -76,7 +76,9 @@ async function apply(items: PlanItem[], persist: boolean, progress?: (item: Plan
   for (const item of items) {
     progress?.(item);
     const context = item.context === undefined ? {} : { [item.tool.name]: item.context ?? 0 };
-    const result = await configManager.withContextWindows(context, () => withQuietLogs(() => applyTool(item.tool, { apiKey: item.connection!.apiKey!, baseUrl: item.connection!.baseUrl, models: item.models ?? configManager.getModels() }, item.overwriteSnapshot)));
+    const result = await configManager.withContextWindows(context, () => withQuietLogs(() => applyTool(item.tool, {
+      apiKey: item.connection!.apiKey!, baseUrl: item.connection!.baseUrl, models: item.models ?? configManager.getModels(),
+    }, item.overwriteSnapshot)));
     if (result.status === 'failed') result.reason = safeToolFailureReason(result.reason, 'plan_write_failed');
     if (persist && result.status === 'success') {
       try { configManager.saveToolSettings(item.models ?? {}, context, item.main); }
@@ -261,6 +263,7 @@ export async function confirmAndWrite(title: string, initial: PlanItem[], untouc
     uiRenderer.renderPage(title, options.step);
     const results = await commitWritePlan(items, spinnerProgress());
     renderResultSummary(results);
+    for (const result of results) if (result.backupDir) uiRenderer.renderHint(t('result_backup_dir', { path: displayPath(result.backupDir) }));
     process.exitCode = exitCodeFor(results);
     return results;
   }

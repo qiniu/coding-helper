@@ -212,3 +212,93 @@ for (const reload of [false, true]) {
     assert.match(restored, /profile"? = "team#1"  # chosen profile\r?\n/);
   });
 }
+
+const backupRoot = path.join(home, '.coding-helper/backups');
+const archives = () => fs.readdirSync(backupRoot).filter(name => name.startsWith('overwrite-codex-'));
+
+test('confirmed overwrite archives the whole current set and old record before writing, and restores that set', async () => {
+  configManager.saveProfile('work', 'dummy-profile', 'international');
+  await load();
+  fs.writeFileSync(config, read(config).replace('openai/gpt-5.5', 'custom'));
+  fs.writeFileSync(auth, '{"OPENAI_API_KEY":"dummy-external"}');
+  fs.appendFileSync(catalog, '\n');
+  fs.appendFileSync(profile, '# custom\n');
+  const before = snapshot();
+  const records = stateStore.getFileStates('codex');
+  const saved = archives();
+  const { overwriteOffer } = (await previewWritePlan(plan)).value[0];
+  assert.deepEqual(overwriteOffer.files, ['config.toml', 'auth.json', 'model-catalogs/qnaigc.json', 'qn-work.config.toml']);
+  const approved = [{ ...plan[0], overwriteSnapshot: overwriteOffer.snapshot }];
+  assert.equal((await previewWritePlan(approved)).value[0].status, 'success');
+  assert.deepEqual(archives(), saved);
+  assert.deepEqual(snapshot(), before);
+  const [result] = await commitWritePlan(approved);
+  assert.equal(result.status, 'success', result.reason);
+  assert.equal(archives().length, saved.length + 1);
+  const manifest = JSON.parse(read(path.join(result.backupDir, 'manifest.json')));
+  assert.deepEqual(manifest.records[records[0].file], records[0].state);
+  assert.deepEqual(manifest.files.map(entry => read(entry.backup)), before.slice(0, 4));
+  if (process.platform !== 'win32') {
+    assert.equal(fs.statSync(result.backupDir).mode & 0o077, 0);
+    for (const entry of manifest.files) assert.equal(fs.statSync(entry.backup).mode & 0o077, 0);
+  }
+  assert.equal(parse(read(config)).model, main);
+  await tool.unloadConfig();
+  assert.deepEqual(snapshot().slice(0, 4), before.slice(0, 4));
+});
+
+test('stale approval and failed backup never replace the current files or recovery record', async ctx => {
+  await load();
+  fs.appendFileSync(catalog, '\n');
+  const offer = (await previewWritePlan(plan)).value[0].overwriteOffer;
+  const approved = [{ ...plan[0], overwriteSnapshot: offer.snapshot }];
+  const saved = archives();
+  fs.appendFileSync(config, '# newer edit\n');
+  const before = snapshot();
+  assert.equal((await commitWritePlan(approved))[0].status, 'failed');
+  assert.deepEqual(snapshot(), before);
+  assert.deepEqual(archives(), saved);
+  const latest = (await previewWritePlan(plan)).value[0].overwriteOffer;
+  ctx.mock.method(fs, 'mkdtempSync', () => { throw new Error('dummy backup failure'); });
+  assert.equal((await commitWritePlan([{ ...plan[0], overwriteSnapshot: latest.snapshot }]))[0].reason, 'codex_backup_failed');
+  assert.deepEqual(snapshot(), before);
+});
+
+test('missing files, malformed TOML and interrupted transactions do not offer overwrite', async () => {
+  await load();
+  const applied = read(config);
+  fs.rmSync(config);
+  for (const content of [null, 'invalid = "', applied + '# edit\n']) {
+    if (content) fs.writeFileSync(config, content);
+    if (content?.startsWith(applied)) {
+      const [record] = stateStore.getFileStates('codex');
+      record.state.priors.files[0].before = null;
+      stateStore.setState('codex', record.state, record.file);
+    }
+    const [result] = (await previewWritePlan(plan)).value;
+    assert.equal(result.status, 'failed');
+    assert.equal(result.overwriteOffer, undefined);
+  }
+});
+
+test('a write failure after archiving rolls back earlier files and the previous recovery record', async ctx => {
+  await load();
+  fs.appendFileSync(catalog, '\n');
+  const { overwriteOffer } = (await previewWritePlan(plan)).value[0];
+  const before = snapshot();
+  const saved = archives();
+  const rename = fs.renameSync;
+  let injected = false;
+  ctx.mock.method(fs, 'renameSync', (from, to) => {
+    if (to === auth && !injected) {
+      injected = true;
+      throw new Error('Simulated credential write failure');
+    }
+    return rename(from, to);
+  });
+  const [result] = await commitWritePlan([{ ...plan[0], overwriteSnapshot: overwriteOffer.snapshot }]);
+  assert.ok(injected);
+  assert.equal(result.status, 'failed');
+  assert.deepEqual(snapshot(), before);
+  assert.equal(archives().length, saved.length + 1);
+});

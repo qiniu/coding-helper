@@ -13,6 +13,7 @@ export interface ToolResult {
   // 跳过原因是翻译键，失败原因是翻译键或适配器错误信息。
   reason?: string;
   overwriteOffer?: OverwriteOffer;
+  backupDir?: string;
 }
 
 export interface ToolDetection {
@@ -79,12 +80,15 @@ export async function applyTool(tool: ITool, connection?: { apiKey: string; base
       try { rollbackBaseline = rebaselineTool(tool).rollback; } catch { return { tool, status: 'failed', reason: 'rebaseline_failed' }; }
     }
     const written = await tool.loadConfig(apiKey, resolved.baseUrl, models, overwriteSnapshot);
-    return { tool, status: 'success', ...(written ? { appliedModels: written.appliedModels, skippedModels: written.skippedModels } : {}) };
+    return { tool, status: 'success', ...written };
   } catch (error) {
     try { rollbackBaseline?.(); }
     catch { return { tool, status: 'failed', reason: 'rebaseline_recovery_failed' }; }
     const message = error instanceof Error ? error.message : String(error);
-    return { tool, status: 'failed', ...(error instanceof OverwriteConflict ? { overwriteOffer: error.offer } : {}), reason: apiKey ? message.split(apiKey).join('[REDACTED]') : message };
+    return {
+      tool, status: 'failed', reason: apiKey ? message.split(apiKey).join('[REDACTED]') : message,
+      ...(error instanceof OverwriteConflict ? { overwriteOffer: error.offer } : {}),
+    };
   }
 }
 

@@ -1,5 +1,4 @@
 import { checkToolModel } from '../lib/core/model-check.js';
-import { confirmCodexOverwrite } from '../lib/wizard/ui/codex-overwrite.js';
 import { parseContextSize } from '../lib/core/context.js';
 import { configManager, type ModelConfig } from '../lib/config.js';
 import { i18n, t } from '../lib/i18n.js';
@@ -12,6 +11,7 @@ import { parseQuickArgs, pickApiKey, pickModel } from '../lib/core/quick-args.js
 import { modelConfigFor, savedModelFor, mergeModelConfigs } from '../lib/core/model-mapping.js';
 import { applyTool, exitCodeFor, type ToolResult } from '../lib/core/tool-service.js';
 import { previewWrites, publicPlannedChanges } from '../lib/core/safe-write.js';
+import { confirmCodexOverwrite } from '../lib/wizard/ui/codex-overwrite.js';
 import type { ITool } from '../lib/tools/base-tool.js';
 import { promptHelper } from '../lib/wizard/ui/prompt-helper.js';
 import { uiRenderer } from '../lib/wizard/ui/ui-renderer.js';
@@ -110,7 +110,9 @@ export async function quickCommand(target: string, rest: string[], options: Quic
           const result = await applyTool(tool, connection);
           if (result.overwriteOffer && !options.json && !options.dryRun && process.stdin.isTTY && process.stdout.isTTY
             && await confirmCodexOverwrite(result.overwriteOffer)) {
-            return applyTool(tool, connection, result.overwriteOffer.snapshot);
+            const written = await applyTool(tool, connection, result.overwriteOffer.snapshot);
+            if (written.backupDir) uiRenderer.renderHint(t('result_backup_dir', { path: written.backupDir }));
+            return written;
           }
           return result;
         };

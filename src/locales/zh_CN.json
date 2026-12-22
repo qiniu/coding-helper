@@ -459,6 +459,7 @@
   "tool_failure_unrecorded": "缺少恢复记录。请恢复可信备份或手动清理旧凭据后重试；保留其他恢复记录。",
   "tool_failure_recovery": "恢复元数据或中断的写入需要恢复。请保留文件和恢复记录，恢复可信备份后重试。",
   "tool_failure_path": "配置路径发生变化。请切回记录中的原路径并卸载原配置，再切换路径。",
+  "codex_backup_failed": "备份失败，未覆盖 Codex 配置，恢复记录已保留。",
   "codex_overwrite_action": "备份并覆盖 Codex 配置",
   "codex_overwrite_files": "以下 Codex 文件与上次写入的记录不一致：{{files}}",
   "codex_overwrite_warning": "将把当前配置、凭据、模型目录、配置档和旧恢复记录备份到 ~/.coding-helper/backups/overwrite-codex-*。覆盖后执行 restore codex 会恢复到本次覆盖前。请勿分享备份。",

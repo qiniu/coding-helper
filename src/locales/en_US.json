@@ -459,6 +459,7 @@
   "tool_failure_unrecorded": "No restoration record is available. Recover a known backup or remove legacy credentials manually before retrying; keep any remaining recovery records.",
   "tool_failure_recovery": "Restoration metadata or an interrupted write requires recovery. Keep the files and recovery records; restore a known backup before retrying.",
   "tool_failure_path": "The configuration path changed. Switch back to the recorded path and unload that configuration before switching paths.",
+  "codex_backup_failed": "Backup failed. Codex settings and recovery records were left unchanged.",
   "codex_overwrite_action": "Back up and overwrite Codex settings",
   "codex_overwrite_files": "Codex files changed since the last write: {{files}}",
   "codex_overwrite_warning": "Current settings, credentials, catalog, profiles and previous recovery records will be saved in ~/.coding-helper/backups/overwrite-codex-*. After this write, restore codex will restore the pre-overwrite state. Keep backups private.",

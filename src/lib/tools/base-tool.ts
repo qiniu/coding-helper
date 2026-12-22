@@ -4,7 +4,7 @@ import { type ModelConfig } from '../config.js';
 export interface ToolModelFlowContext { step?: { current: number; total: number; keys?: string[] }; }
 
 // 写入器返回本次实际落盘的模型，结果页不从保存的选择推测成功项。
-export interface ToolLoadResult { appliedModels: string[]; skippedModels: string[]; }
+export interface ToolLoadResult { backupDir?: string; appliedModels: string[]; skippedModels: string[]; }
 
 // 工具接口定义
 export interface ITool {

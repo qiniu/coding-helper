@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { ITool } from '../tools/base-tool.js';
 import { stateStore, type ToolState } from './state-store.js';
-import { atomicWriteFile, backupsRoot, isPreview, readTextFile } from './safe-write.js';
+import { assertNotSymlink, atomicWriteFile, backupsRoot, isPreview, readTextFile } from './safe-write.js';
 
 // 还原记录涉及的文件：记录键本身，以及多文件事务里列出的全部目标
 function recordFiles(states: { file: string; state: ToolState }[]): string[] {
@@ -137,6 +137,7 @@ export function archiveConfiguration(tool: string, snapshots: ReadonlyMap<string
   let backupDir: string | undefined;
   if (!isPreview()) {
     const root = backupsRoot();
+    assertNotSymlink(root);
     fs.mkdirSync(root, { recursive: true, mode: 0o700 });
     backupDir = fs.mkdtempSync(path.join(root, `${prefix}-${tool}-`));
     const copies: { source: string; backup: string | null }[] = [];
