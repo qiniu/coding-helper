@@ -97,7 +97,7 @@ export class CodexTool implements ITool {
 
   clearModelConfig(): void {
     const files = codexTransactionFiles();
-    if (!restoreConfigEdits(this.name, files, { reconcile: reconcileCodexConfig }) && files.some(file => fs.existsSync(file))) {
+    if (!restoreConfigEdits(this.name, files, codexTransactionOptions(recordedProviders(files))) && files.some(file => fs.existsSync(file))) {
       throw new Error('No restoration record for Codex. Configuration is unchanged; remove legacy credentials manually or recover a known backup.');
     }
   }
@@ -117,7 +117,7 @@ export class CodexTool implements ITool {
     recordedFiles.push(...archivedCodexProfileFiles([...generated.keys()], new Set(recordedFiles.map(canonicalConfigPath))));
     const recorded = new Set(recordedFiles.map(canonicalConfigPath));
     // 只有事务记录中的配置档文件能证明同名 provider 由 helper 管理。
-    const managedProviders = new Set(recordedFiles.filter(file => file.endsWith('.config.toml')).map(file => codexProviderName(path.basename(file).slice(3, -'.config.toml'.length))));
+    const managedProviders = recordedProviders(recordedFiles);
     const profileFiles = [...new Set([...recordedFiles.filter(file => file.endsWith('.config.toml')), ...generated.keys()])];
     // macOS/Windows 上文件名可能不区分大小写；先拒绝冲突再启动事务。
     if (new Set(profileFiles.map(file => path.basename(file).toLowerCase())).size !== profileFiles.length) throw new Error('Codex profile filenames conflict ignoring case.');
@@ -135,7 +135,7 @@ export class CodexTool implements ITool {
         if (next === undefined) throw new Error('Recorded Codex profile file is missing. Restore before retrying.');
         return next;
       } })),
-    ], { extend: true, reconcile: reconcileCodexConfig });
+    ], { extend: true, ...codexTransactionOptions(managedProviders) });
   }
 
   async unloadConfig(): Promise<void> { this.clearModelConfig(); }
@@ -405,55 +405,78 @@ function normalizeToml(content: string): string {
 
 function escapeTomlString(value: string): string { return JSON.stringify(value).slice(1, -1); }
 
+function recordedProviders(files: string[]): Set<string> {
+  return new Set(files.filter(file => file.endsWith('.config.toml')).map(file => codexProviderName(path.basename(file).slice(3, -'.config.toml'.length))));
+}
+
+function codexTransactionOptions(providers: ReadonlySet<string>) {
+  return {
+    reconcile(file: string, current: string, original: string | null, applied: string) {
+      if (file !== canonicalConfigPath(CODEX_CONFIG_FILE)) return undefined;
+      return reconcileCodexConfig(current, original, applied, providers);
+    },
+    conflict(file: string) {
+      // 只传递事务已验证的文件名，不输出绝对路径、配置正文或解析异常。
+      const name = file === canonicalConfigPath(CODEX_CATALOG_FILE) ? 'model-catalogs/qnaigc.json' : path.basename(file);
+      return new Error(`~/.codex/${name} changed since loading. Keep recovery records and restore a trusted backup before retrying.`);
+    },
+  };
+}
+
 function removeCodexPaths(content: string, paths: Set<string>): string {
   // 表尾可能有用户追加的注释；重建 provider 时也必须保留。
-  return removeTomlTablesWhere(content, name => paths.has(name) || [...paths].some(key => name.startsWith(key + '.')), true);
+  const prefixes = [...paths].map(key => key + '.');
+  return removeTomlTablesWhere(content, name => paths.has(name) || prefixes.some(prefix => name.startsWith(prefix)), true);
 }
 
 // 仅协调主配置。凭据、模型目录和导出的配置档仍要求整份文件匹配。
-function reconcileCodexConfig(file: string, current: string, original: string | null, applied: string): string | null | undefined {
-  if (file !== canonicalConfigPath(CODEX_CONFIG_FILE)) return undefined;
+function reconcileCodexConfig(current: string, original: string | null, applied: string, providers: ReadonlySet<string>): string | null | undefined {
   try {
     const before = validateToml(original ?? '');
     const written = validateToml(applied);
     const restored = validateToml(current);
-    const providers = new Set([PROVIDER_NAME]);
-    for (const config of [written, restored]) {
-      if (isRecord(config.model_providers)) {
-        for (const name of Object.keys(config.model_providers)) if (name.startsWith('qnaigc-')) providers.add(name);
-      }
-    }
     // 包含接入时删除的键、跟随主模型的各槽位，以及含凭据的完整 provider 子树。
     const managed: [string, string[]][] = [
       ['', ['model', 'model_provider', 'model_catalog_json', 'review_model', 'cli_auth_credentials_store', 'profile', 'forced_login_method']],
       ['agents', ['default_subagent_model']],
       ['memories', ['extract_model', 'consolidation_model']],
       ['profiles', [PROFILE_NAME]],
-      ['model_providers', [...providers]],
+      ['model_providers', [PROVIDER_NAME, ...providers]],
     ];
     const remove = new Set<string>();
     const replace: [string, string, string][] = [];
     for (const [table, keys] of managed) {
       const prior = table ? before[table] : before;
       const expected = table ? written[table] : written;
-      const actual = table ? restored[table] : restored;
-      if (prior !== undefined && !isRecord(prior) || expected !== undefined && !isRecord(expected) || actual !== undefined && !isRecord(actual)) return undefined;
+      const value = table ? restored[table] : restored;
+      if (prior !== undefined && !isRecord(prior)) return undefined;
+      if (expected !== undefined && !isRecord(expected)) return undefined;
+      if (value !== undefined && !isRecord(value)) return undefined;
+      const actual: Record<string, unknown> = value ?? {};
       for (const key of keys) {
-        if (!isDeepStrictEqual(actual?.[key], expected?.[key])) return undefined;
+        if (!isDeepStrictEqual(actual[key], expected?.[key])) return undefined;
         if (isDeepStrictEqual(prior?.[key], expected?.[key])) continue;
-        if (!actual) return undefined;
+        if (!value) restored[table] = actual;
         if (prior?.[key] === undefined) {
           delete actual[key];
           remove.add(table ? table + '.' + key : key);
         } else {
+          if (isRecord(expected?.[key])) remove.add(table + '.' + key);
           actual[key] = prior[key];
           replace.push([table, key, inlineToml(prior[key])]);
         }
       }
-      if (table && !prior && actual && !Object.keys(actual).length && expected) {
+      if (table && !prior && expected && !Object.keys(actual).length) {
         delete restored[table];
         remove.add(table);
       }
+    }
+    // 仅在文件末尾追加注释或独立表时，尽量逐字保留原配置（包括旧 provider 的写法）。
+    if (current.startsWith(applied) && applied.endsWith('\n')) {
+      const prefix = original ?? '';
+      const separator = prefix && !prefix.endsWith('\n') ? (prefix.includes('\r\n') ? '\r\n' : '\n') : '';
+      const appended = prefix + separator + current.slice(applied.length);
+      if (isDeepStrictEqual(validateToml(appended), restored)) return appended;
     }
     // 只在当前文本上撤销托管字段，最后按解析结果校验没有误改其他字段。
     let next = removeCodexPaths(current, remove);
@@ -503,7 +526,8 @@ export function mergeCodexProfiles(content: string, profiles: { name: string; ap
     const entry = existing[id];
     if (Object.hasOwn(existing, id) && (!managedProviders.has(id) || !isRecord(entry) || entry.name !== 'Qiniu (' + profile.name + ')')) throw new Error('Codex profile provider name conflicts with an existing provider.');
     next = removeCodexPaths(next, new Set(['model_providers.' + id]));
-    next += '\n[model_providers.' + id + ']\nname = ' + JSON.stringify('Qiniu (' + profile.name + ')') + '\nbase_url = ' + JSON.stringify(profile.baseUrl.replace(/\/+$/, '') + '/bypass/openai/v1') + '\nexperimental_bearer_token = ' + JSON.stringify(profile.apiKey) + '\nwire_api = "responses"\n';
+    const section = '\n[model_providers.' + id + ']\nname = ' + JSON.stringify('Qiniu (' + profile.name + ')') + '\nbase_url = ' + JSON.stringify(profile.baseUrl.replace(/\/+$/, '') + '/bypass/openai/v1') + '\nexperimental_bearer_token = ' + JSON.stringify(profile.apiKey) + '\nwire_api = "responses"\n';
+    next += content.includes('\r\n') ? section.replace(/\n/g, '\r\n') : section;
   }
   validateToml(next); return next;
 }

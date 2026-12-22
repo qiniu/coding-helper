@@ -95,15 +95,26 @@ test('non-interactive restore requires explicit confirmation and performs no wri
   assert.equal(fs.readFileSync(stateFile, 'utf8'), journal);
 });
 
+test('Codex restore keeps a comment appended after loading', async () => {
+  reset();
+  await loadCodex();
+  fs.appendFileSync(configFile, '# external edit\n');
+  const result = cli('codex', '--yes');
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(fs.readFileSync(configFile, 'utf8'), original + '# external edit\n');
+  assert.deepEqual(stateStore.getFileStates('codex'), []);
+});
+
 test('conflicts preserve edited files and restoration journals', async () => {
   reset();
   await loadCodex();
-  const edited = fs.readFileSync(configFile, 'utf8') + '# external edit\n';
+  const edited = fs.readFileSync(configFile, 'utf8').replace(/^model = ".*"/m, 'model = "external"');
   fs.writeFileSync(configFile, edited);
   const journal = fs.readFileSync(stateFile, 'utf8');
   const result = cli('codex', '--yes');
   assert.equal(result.code, 1);
-  assert.match(result.stdout + result.stderr, /Managed configuration changed/);
+  assert.match(result.stdout + result.stderr, /~\/\.codex\/config\.toml changed since loading/);
+  assert.doesNotMatch(result.stdout + result.stderr, /sk-local-test/);
   assert.equal(fs.readFileSync(configFile, 'utf8'), edited);
   assert.equal(fs.readFileSync(stateFile, 'utf8'), journal);
 });

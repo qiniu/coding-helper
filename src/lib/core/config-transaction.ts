@@ -7,6 +7,15 @@ export interface ConfigEdit { file: string; build: (content: string | undefined)
 interface Entry { file: string; original: string | null; applied: string; before?: string | null; }
 // 仅适配器能证明托管字段未变时，返回保留外部编辑的还原原值；undefined 表示拒绝。
 export type ConfigReconciler = (file: string, current: string, original: string | null, applied: string) => string | null | undefined;
+interface TransactionOptions {
+  reconcile?: ConfigReconciler;
+  conflict?: (file: string) => Error;
+}
+
+function conflictError(options: TransactionOptions, file: string): Error {
+  return options.conflict?.(file) ?? new Error('Configuration changed since loading. Restore from backup before retrying.');
+}
+
 const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 
 // 父目录解析别名，文件自身的链接仍拒绝；同一配置只有一份还原记录
@@ -49,7 +58,7 @@ function write(file: string, value: string | undefined, expected: string | undef
 }
 
 // 整组文件校验完成后才写入。文本修改无法可靠推断所有权时停止，绝不覆盖外部编辑。
-export function applyConfigEdits(tool: string, edits: ConfigEdit[], options: { extend?: boolean; reconcile?: ConfigReconciler } = {}): void {
+export function applyConfigEdits(tool: string, edits: ConfigEdit[], options: TransactionOptions & { extend?: boolean } = {}): void {
   stateStore.withLock(() => {
     if (!edits.length) throw new Error('Configuration transaction requires files.');
     const files = edits.map(edit => canonicalConfigPath(edit.file));
@@ -67,7 +76,7 @@ export function applyConfigEdits(tool: string, edits: ConfigEdit[], options: { e
       const current = before[files.indexOf(entry.file)];
       if (current === entry.applied || Object.hasOwn(entry, 'before') && (current ?? null) === entry.before) return entry;
       const original = !interrupted && current !== undefined ? options.reconcile?.(entry.file, current, entry.original, entry.applied) : undefined;
-      if (original === undefined) throw new Error('Configuration changed since loading. Restore from backup before retrying.');
+      if (original === undefined) throw conflictError(options, entry.file);
       return { ...entry, original };
     });
     const prior = new Map(old?.map(entry => [entry.file, entry]));
@@ -100,7 +109,7 @@ export function applyConfigEdits(tool: string, edits: ConfigEdit[], options: { e
   });
 }
 
-export function restoreConfigEdits(tool: string, targets: string[], options: { reconcile?: ConfigReconciler } = {}): boolean {
+export function restoreConfigEdits(tool: string, targets: string[], options: TransactionOptions = {}): boolean {
   return stateStore.withLock(() => {
     if (!targets.length) return false;
     const files = targets.map(canonicalConfigPath);
@@ -115,7 +124,7 @@ export function restoreConfigEdits(tool: string, targets: string[], options: { r
       const current = before[i];
       if (!(current === undefined && entry.original !== null) && (current === entry.applied || current === (entry.original ?? undefined) || Object.hasOwn(entry, 'before') && (current ?? null) === entry.before)) return entry;
       const original = !interrupted && current !== undefined ? options.reconcile?.(entry.file, current, entry.original, entry.applied) : undefined;
-      if (original === undefined) throw new Error('Configuration changed since loading. Restore from backup before retrying.');
+      if (original === undefined) throw conflictError(options, entry.file);
       return { ...entry, original, applied: current! };
     });
     // 协调后的原值先落盘；部分还原或记录清理失败时仍能安全重试。

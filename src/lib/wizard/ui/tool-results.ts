@@ -13,6 +13,9 @@ export function safeToolFailureReason(reason?: string, fallback = 'tool_config_l
   if (!reason) return fallback;
   if (SAFE_REASON_KEYS.has(reason)) return reason;
   if (/^(?:SyntaxError: ?)?(?:Unexpected|Expected .*?(?:property|token|document))|YAMLException|YAMLParseError|Invalid (?:JSON|YAML|TOML)/i.test(reason)) return fallback;
+  // 预演和结果页都可能过滤错误。只从固定前缀提取允许的相对路径，重新生成完整提示。
+  const codex = /^~\/\.codex\/(config\.toml|auth\.json|model-catalogs\/qnaigc\.json|qn-[A-Za-z0-9_-]{1,32}\.config\.toml) /.exec(reason);
+  if (codex) return t('codex_file_changed', { file: codex[1] });
   if (/no restoration record/i.test(reason)) return 'tool_failure_unrecorded';
   if (/legacy.*state|requires recovery|rollback failed|recovery failed|interrupted (?:write|transaction)|restoration.*(?:invalid|incomplete|inconsistent)|invalid.*(?:state|transaction)|conflicting restoration records/i.test(reason)) return 'tool_failure_recovery';
   if (/(?:path|directory|root).*(?:changed|moved|different|switch)|(?:restore|unload).*(?:previous|recorded).*(?:path|directory)/i.test(reason)) return 'tool_failure_path';
