@@ -106,7 +106,7 @@ export class CodexTool implements ITool {
     }
   }
 
-  async loadConfig(apiKey: string, baseUrl: string, models: ModelConfig): Promise<void> {
+  async loadConfig(apiKey: string, baseUrl: string, models: ModelConfig, overwriteSnapshot?: string): Promise<void> {
     const model = models.codexModel || this.defaultModel;
     const extra: CodexCatalogModel[] = [];
     const slots = { review: slotModel(this.name, 'review', model, models), subagent: slotModel(this.name, 'subagent', model, models), memory: slotModel(this.name, 'memory', model, models) };
@@ -135,11 +135,12 @@ export class CodexTool implements ITool {
       ...profileFiles.map(file => ({ file, build: (content: string | undefined) => {
         // 用事务内快照确认新文件仍未被外部创建，禁止接管用户文件。
         if (!recorded.has(canonicalConfigPath(file)) && content !== undefined) throw new Error('Codex profile file already exists. Choose another profile name.');
+        if (overwriteSnapshot && content !== undefined) validateToml(content);
         const next = generated.get(file) ?? content;
         if (next === undefined) throw new Error('Recorded Codex profile file is missing. Restore before retrying.');
         return next;
       } })),
-    ], { extend: true, ...codexTransactionOptions(managedProviders) });
+    ], { extend: true, ...codexTransactionOptions(managedProviders), overwrite: { snapshot: overwriteSnapshot, label: codexFileLabel } });
   }
 
   async unloadConfig(): Promise<void> { this.clearModelConfig(); }
@@ -385,6 +386,10 @@ function recordedProviders(files: string[]): Set<string> {
   return new Set(files.filter(file => file.endsWith('.config.toml')).map(file => codexProviderName(path.basename(file).slice(3, -'.config.toml'.length))));
 }
 
+function codexFileLabel(file: string): string {
+  return file === canonicalConfigPath(CODEX_CATALOG_FILE) ? 'model-catalogs/qnaigc.json' : path.basename(file);
+}
+
 function codexTransactionOptions(providers: ReadonlySet<string>) {
   return {
     reconcile(file: string, current: string, original: string | null, applied: string) {
@@ -393,7 +398,7 @@ function codexTransactionOptions(providers: ReadonlySet<string>) {
     },
     conflict(file: string) {
       // 只传递事务已验证的文件名，不输出绝对路径、配置正文或解析异常。
-      const name = file === canonicalConfigPath(CODEX_CATALOG_FILE) ? 'model-catalogs/qnaigc.json' : path.basename(file);
+      const name = codexFileLabel(file);
       return new Error(`~/.codex/${name} changed since loading. Keep recovery records and restore a trusted backup before retrying.`);
     },
   };

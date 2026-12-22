@@ -1,4 +1,5 @@
 import { checkToolModel } from '../lib/core/model-check.js';
+import { confirmCodexOverwrite } from '../lib/wizard/ui/codex-overwrite.js';
 import { parseContextSize } from '../lib/core/context.js';
 import { configManager, type ModelConfig } from '../lib/config.js';
 import { i18n, t } from '../lib/i18n.js';
@@ -105,7 +106,13 @@ export async function quickCommand(target: string, rest: string[], options: Quic
       for (const { tool, models } of plans) {
         const apply = async (): Promise<ToolResult> => {
           if (tool.launchOnly) return { tool, status: 'success' };
-          return applyTool(tool, { apiKey, baseUrl, models });
+          const connection = { apiKey, baseUrl, models };
+          const result = await applyTool(tool, connection);
+          if (result.overwriteOffer && !options.json && !options.dryRun && process.stdin.isTTY && process.stdout.isTTY
+            && await confirmCodexOverwrite(result.overwriteOffer)) {
+            return applyTool(tool, connection, result.overwriteOffer.snapshot);
+          }
+          return result;
         };
         applied.push(await (options.json || options.dryRun ? withQuietLogs(apply) : apply()));
       }

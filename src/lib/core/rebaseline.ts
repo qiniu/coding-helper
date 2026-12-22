@@ -115,22 +115,8 @@ export function rebaselineTool(tool: ITool): RebaselineResult {
       });
       return baseline.length ? [{ file, state: { priors: { files: baseline } } }] : [];
     }) : [];
-    let backupDir: string | undefined;
-    if (!isPreview()) {
-      const root = backupsRoot();
-      fs.mkdirSync(root, { recursive: true, mode: 0o700 });
-      backupDir = fs.mkdtempSync(path.join(root, `rebaseline-${tool.name}-`));
-      const copies: { source: string; backup: string | null }[] = [];
-      files.forEach((file, index) => {
-        const content = snapshots.get(file);
-        const backup = content === undefined ? null : path.join(backupDir!, `${index}-${path.basename(file)}`);
-        if (backup) atomicWriteFile(backup, content!);
-        copies.push({ source: file, backup });
-      });
-      const records = Object.fromEntries([...states.map(({ file, state }) => [file, state]), ...(legacy ? [[tool.name, legacy]] : [])]);
-      // 清单先落盘，删除记录失败时仍可从归档恢复
-      atomicWriteFile(path.join(backupDir, 'manifest.json'), JSON.stringify({ tool: tool.name, createdAt: new Date().toISOString(), files: copies, records }, null, 2) + '\n');
-    }
+    const records = Object.fromEntries([...states.map(({ file, state }) => [file, state]), ...(legacy ? [[tool.name, legacy]] : [])]);
+    const backupDir = archiveConfiguration(tool.name, snapshots, records, 'rebaseline');
     if (files.some(file => readTextFile(file) !== snapshots.get(file))) throw new Error('Configuration changed while establishing the restore baseline. Retry.');
     const removed = stateStore.replaceToolRecords(tool.name, replacements);
     const rollback = () => stateStore.withLock(() => {
@@ -143,4 +129,25 @@ export function rebaselineTool(tool: ITool): RebaselineResult {
     });
     return { backupDir, files, removed, rollback };
   });
+}
+
+// 每次覆盖都创建独立归档，不能复用同一会话中首次写入前的旧备份。
+export function archiveConfiguration(tool: string, snapshots: ReadonlyMap<string, string | undefined>,
+  records: Record<string, ToolState>, prefix: 'rebaseline' | 'overwrite'): string | undefined {
+  let backupDir: string | undefined;
+  if (!isPreview()) {
+    const root = backupsRoot();
+    fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+    backupDir = fs.mkdtempSync(path.join(root, `${prefix}-${tool}-`));
+    const copies: { source: string; backup: string | null }[] = [];
+    [...snapshots.keys()].forEach((file, index) => {
+      const content = snapshots.get(file);
+      const backup = content === undefined ? null : path.join(backupDir!, `${index}-${path.basename(file)}`);
+      if (backup) atomicWriteFile(backup, content!);
+      copies.push({ source: file, backup });
+    });
+    // 清单先落盘，删除记录失败时仍可从归档恢复
+    atomicWriteFile(path.join(backupDir, 'manifest.json'), JSON.stringify({ tool, createdAt: new Date().toISOString(), files: copies, records }, null, 2) + '\n');
+  }
+  return backupDir;
 }

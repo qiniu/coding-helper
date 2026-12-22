@@ -65,7 +65,7 @@ export interface ITool {
   clearModelConfig(): void | Promise<void>;
 
   // 将完整配置写入工具
-  loadConfig(apiKey: string, baseUrl: string, models: ModelConfig): Promise<void | ToolLoadResult>;
+  loadConfig(apiKey: string, baseUrl: string, models: ModelConfig, overwriteSnapshot?: string): Promise<void | ToolLoadResult>;
 
   // 配置装载完成后需要在成功页展示的补充信息
   getLoadConfigNotes?(): string[];
