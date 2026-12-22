@@ -4,7 +4,7 @@ import { findCommand, commandVersion } from '../../utils/find-command.js';
 import { parse } from 'smol-toml';
 import { backupsRoot, readTextFile } from '../core/safe-write.js';
 import { applyConfigEdits, restoreConfigEdits, parseConfigObject, canonicalConfigPath } from '../core/config-transaction.js';
-import { validateToml, upsertTomlTableKey, upsertTopLevelTomlKey, removeTopLevelTomlKey, removeTomlTablesWhere, inlineToml } from '../core/toml-edit.js';
+import { getTopLevelTomlValue, validateToml, upsertTomlTableKey, upsertTopLevelTomlKey, removeTopLevelTomlKey, removeTomlTablesWhere, inlineToml } from '../core/toml-edit.js';
 import { capContextWindow, fetchModelLimits, isRecord } from './openai-compat-tool.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -463,7 +463,11 @@ function reconcileCodexConfig(current: string, original: string | null, applied:
         } else {
           if (isRecord(expected?.[key])) remove.add(table + '.' + key);
           actual[key] = prior[key];
-          replace.push([table, key, inlineToml(prior[key])]);
+          // 装载时删除的顶层键在当前文件中没有尾注可沿用，从原始语句取回值和注释。
+          const removedValue = !table && expected?.[key] === undefined && original
+            ? getTopLevelTomlValue(original, key)?.replace(/\r?\n/g, current.includes('\r\n') ? '\r\n' : '\n')
+            : undefined;
+          replace.push([table, key, removedValue ?? inlineToml(prior[key])]);
         }
       }
       if (table && !prior && expected && !Object.keys(actual).length) {

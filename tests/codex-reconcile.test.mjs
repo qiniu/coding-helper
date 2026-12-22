@@ -189,3 +189,26 @@ test('a pending transaction prevents reconciliation even for a harmless edit', a
   await assert.rejects(tool.unloadConfig(), /config\.toml changed since loading/);
   assert.deepEqual(snapshot(), before);
 });
+
+for (const reload of [false, true]) {
+  test(`restore preserves removed selector annotations after an unrelated edit (reload=${reload})`, async () => {
+    const original = [
+      'forced_login_method = "chatgpt" # account policy',
+      '"profile" = "team#1"  # chosen profile',
+      'approval_policy = "on-request"',
+      '',
+    ].join(reload ? '\r\n' : '\n');
+    fs.writeFileSync(config, original);
+    await load();
+    fs.writeFileSync(config, read(config).replace('on-request', 'never'));
+    if (reload) {
+      assert.equal((await commitWritePlan(plan))[0].status, 'success');
+      assert.doesNotMatch(read(config), /# account policy|# chosen profile/);
+    }
+    await tool.unloadConfig();
+    const restored = read(config);
+    assert.deepEqual(parse(restored), { ...parse(original), approval_policy: 'never' });
+    assert.match(restored, /forced_login_method = "chatgpt" # account policy\r?\n/);
+    assert.match(restored, /profile"? = "team#1"  # chosen profile\r?\n/);
+  });
+}

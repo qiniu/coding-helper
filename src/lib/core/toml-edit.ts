@@ -79,7 +79,7 @@ function matchesKey(line: string, key: string): boolean {
 // 读取顶层键的原始值文本（如 '"gpt-5"'），不存在时返回 undefined
 export function getTopLevelTomlValue(content: string, key: string): string | undefined {
   validateToml(content);
-  const lines = statementLines(content);
+  const lines = statementLines(content, content.includes('\r\n') ? '\r\n' : '\n');
   const end = topLevelEnd(lines);
   for (let i = 0; i < end; i++) {
     const trimmed = lines[i].trim();
