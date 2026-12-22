@@ -24,7 +24,7 @@ const CODEX_CATALOG_DIR = path.join(CODEX_DIR, 'model-catalogs');
 const CODEX_CATALOG_FILE = path.join(CODEX_CATALOG_DIR, 'qnaigc.json');
 const PROVIDER_NAME = 'qnaigc';
 const PROFILE_NAME = 'qn-gpt';
-const CODEX_MODEL = 'openai/gpt-6-astra';
+const CODEX_MODEL = 'openai/gpt-6.3-astra';
 const DEFAULT_CODEX_BASE_URL = getBaseUrl(DEFAULT_ENDPOINT);
 
 export interface CodexCatalogModel {
@@ -39,6 +39,7 @@ const GPT_MODELS: CodexCatalogModel[] = [
   ['openai/gpt-5-pro', 400000, 128000], ['openai/gpt-5.5', 1000000, 128000],
   ['openai/gpt-5.6-sol', 1050000, 128000], ['openai/gpt-5.6-terra', 1050000, 128000],
   ['openai/gpt-5.6-luna', 1050000, 128000], ['openai/gpt-6-astra', 1050000, 128000],
+  [CODEX_MODEL, 1050000, 128000],
   ['openai/gpt-5.3-codex', 400000, 128000], ['openai/gpt-5-nano', 400000, 128000],
   ['openai/gpt-5.2-chat', 128000, 32000], ['openai/gpt-5-chat', 128000, 16400],
   ['openai/gpt-5-mini', 400000, 400000], ['openai/gpt-5', 400000, 128000],
