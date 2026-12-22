@@ -34,6 +34,9 @@ const server = http.createServer(async (req, res) => {
     let body = ''; for await (const chunk of req) body += chunk;
     const model = JSON.parse(body).model;
     assert.equal(JSON.parse(body).max_output_tokens, 16);
+    assert.equal(JSON.parse(body).stream, true);
+    assert.equal(req.headers.accept, 'text/event-stream');
+    if (model === 'openai/gpt-6.3-astra') return send(403, { error: { code: 'unsafe-code', message: 'sk-intl upstream-private' } });
     if (!model.startsWith('openai/gpt')) return send(400, {});
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     return res.end('data: {"type":"response.created"}\n\ndata: {"type":"response.completed"}\n\n');
@@ -253,4 +256,22 @@ test('invalid context returns a specific error with usable examples before writi
   if(json){const report=JSON.parse(result.stdout);assert.equal(report.error,'context_invalid');assert.deepEqual(report.suggestions,['96k','200000','auto']);}
   else assert.match(result.stdout+result.stderr,/96k.*200000/);
  }
+});
+
+test('Codex quick setup preserves safe HTTP diagnostics in terminal and JSON without writing', async () => {
+  for (const json of [true, false]) {
+    const result = await runQuick(['codex', 'sk-intl', '--intl', '--model', 'openai/gpt-6.3-astra', ...(json ? ['--json'] : [])]);
+    assert.equal(result.code, 1);
+    const output = result.stdout + result.stderr;
+    assert.doesNotMatch(output, /sk-intl|unsafe-code|upstream-private|127\.0\.0\.1/);
+    if (json) {
+      const report = JSON.parse(result.stdout);
+      assert.equal(report.results[0].reason, 'codex_http_403');
+      assert.equal(report.results[0].status, 'skipped');
+      assert.equal(report.helperSaved, false);
+    } else assert.match(output, /HTTP 403.*model permissions/);
+    assert.equal(fs.readFileSync(result.helper, 'utf8'), result.before);
+    assert.deepEqual(fs.readdirSync(path.dirname(result.helper)), ['config.yaml']);
+    assert.equal(fs.existsSync(path.join(result.home, '.codex')), false);
+  }
 });

@@ -57,13 +57,18 @@ class ResponsesStream {
     if (this.completed || typeof type !== 'string' || !type.startsWith('response.') ||
         (this.name && this.name !== 'message' && this.name !== type)) return 'codex_stream_invalid';
 
+    if (type === 'response.completed' || type === 'response.incomplete') {
+      // 部分网关只在 event 行标注类型，此时还需核对载荷里的终态，不能仅凭事件名放行。
+      const expected = type === 'response.completed' ? 'completed' : 'incomplete';
+      if ((event.type === undefined && (response?.status ?? event.status) !== expected) ||
+          (event.status !== undefined && event.status !== expected) ||
+          (response?.status !== undefined && response.status !== expected)) return 'codex_stream_invalid';
+    }
     if (type === 'response.completed') {
-      if ((response?.status !== undefined && response.status !== 'completed') ||
-          response?.incomplete_details != null) return 'codex_stream_invalid';
+      if (response?.incomplete_details != null || event.incomplete_details != null) return 'codex_stream_invalid';
       this.completed = true;
     } else if (type === 'response.incomplete') {
       // 仅允许本次探测主动设置的小输出预算造成的截断。
-      if (response?.status !== undefined && response.status !== 'incomplete') return 'codex_stream_invalid';
       const details = response?.incomplete_details;
       if (!isRecord(details) || details.reason !== 'max_output_tokens') return 'codex_stream_incomplete';
       this.completed = true;

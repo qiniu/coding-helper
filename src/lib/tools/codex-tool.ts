@@ -1,5 +1,4 @@
 import { readResponsesStream } from './codex-responses.js';
-export { isCodexCompatibleStream } from './codex-responses.js';
 import { slotModel } from '../core/model-slots.js';
 import { stateStore } from '../core/state-store.js';
 import { findCommand, commandVersion } from '../../utils/find-command.js';
@@ -18,6 +17,8 @@ import { DEFAULT_ENDPOINT, getBaseUrl, isQiniuBaseUrl } from '../endpoints.js';
 import { t } from '../i18n.js';
 import { uiRenderer } from '../wizard/ui/ui-renderer.js';
 import { promptHelper } from '../wizard/ui/prompt-helper.js';
+
+export { isCodexCompatibleStream } from './codex-responses.js';
 
 const CODEX_DIR = path.join(os.homedir(), '.codex');
 const CODEX_CONFIG_FILE = path.join(CODEX_DIR, 'config.toml');
@@ -143,18 +144,24 @@ export class CodexTool implements ITool {
   async unloadConfig(): Promise<void> { this.clearModelConfig(); }
 
   async checkModel(model: string, connection: { apiKey: string; baseUrl: string }): Promise<string | undefined> {
+    const signal = AbortSignal.timeout(60000);
     try {
-      const response = await fetch(`${connection.baseUrl}/bypass/openai/v1/responses`, {
-        method: 'POST', headers: { Authorization: `Bearer ${connection.apiKey}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model, input: 'hi', max_output_tokens: 16, stream: true }), signal: AbortSignal.timeout(60000),
+      const response = await fetch(`${connection.baseUrl.replace(/\/+$/, '')}/bypass/openai/v1/responses`, {
+        method: 'POST', redirect: 'manual', signal,
+        headers: { Authorization: `Bearer ${connection.apiKey}`, 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+        body: JSON.stringify({ model, input: 'hi', max_output_tokens: 16, stream: true, store: false }),
       });
-      if (!response.ok || !response.body) {
+      const mediaType = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
+      if (!response.ok || !response.body || mediaType !== 'text/event-stream') {
         await response.body?.cancel().catch(() => {});
-        return 'quick_model_incompatible';
+        if (!response.ok) return `codex_http_${response.status}`;
+        return response.body ? 'codex_not_sse' : 'codex_empty_body';
       }
-      if (!await readResponsesStream(response.body)) return undefined;
-    } catch { /* 网络和非标准流都不能冒充模型兼容。 */ }
-    return 'quick_model_incompatible';
+      return await readResponsesStream(response.body);
+    } catch (error) {
+      return signal.aborted || (error instanceof Error && ['TimeoutError', 'AbortError'].includes(error.name))
+        ? 'codex_timeout' : 'codex_network';
+    }
   }
 
   async runModelConfigFlow(): Promise<boolean> {

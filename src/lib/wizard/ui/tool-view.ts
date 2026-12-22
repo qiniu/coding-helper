@@ -1,3 +1,4 @@
+import { isModelFailure, modelFailureMessage } from '../../core/model-check.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import ora from 'ora';
@@ -80,6 +81,7 @@ function statusText(result: ToolResult): string {
 // 结果原因：跳过原因是 i18n key；失败原因先脱敏，避免把含旧凭据的解析异常带到终端
 function reasonText(result: ToolResult): string {
   if (!result.reason) return '';
+  if (isModelFailure(result.reason)) return modelFailureMessage(result.reason);
   const key = result.status === 'failed' ? safeToolFailureReason(result.reason) : result.reason;
   return t(key, { tool: result.tool.displayName });
 }
