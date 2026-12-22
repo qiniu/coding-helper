@@ -9,12 +9,13 @@ import { promisify } from 'node:util';
 const execute = promisify(execFile);
 const homes = [];
 const preferredProbes = [];
+const deniedKey = 'sk-intl-denied';
 const server = http.createServer(async (req, res) => {
   const region = req.url.split('/')[1];
   const route = req.url.split('?')[0].replace(/^\/(cn|intl)/, '');
   const key = req.headers.authorization?.replace('Bearer ', '');
   const send = (status, body) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
-  const valid = region === 'intl' ? key === 'sk-intl' : ['sk-cn','sk-billing','qiniu-key','sk-preferred'].includes(key);
+  const valid = region === 'intl' ? ['sk-intl', deniedKey].includes(key) : ['sk-cn','sk-billing','qiniu-key','sk-preferred'].includes(key);
   if (!valid) return send(401, { error: { code: 'invalid_key' } });
   if (route === '/v2/stat/usage') return send(200, {});
   if (route === '/v1/models') return send(200, { data: (key === 'sk-preferred' ? ['qwen-turbo', 'vendor/chat'] : ['vendor/chat', 'vendor/vision']).map(id => ({ id })) });
@@ -36,7 +37,7 @@ const server = http.createServer(async (req, res) => {
     assert.equal(JSON.parse(body).max_output_tokens, 16);
     assert.equal(JSON.parse(body).stream, true);
     assert.equal(req.headers.accept, 'text/event-stream');
-    if (model === 'openai/gpt-6.3-astra') return send(403, { error: { code: 'unsafe-code', message: 'sk-intl upstream-private' } });
+    if (key === deniedKey) return send(403, { error: { code: 'unsafe-code', message: deniedKey + ' upstream-private' } });
     if (!model.startsWith('openai/gpt')) return send(400, {});
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     return res.end('data: {"type":"response.created"}\n\ndata: {"type":"response.completed"}\n\n');
@@ -258,9 +259,17 @@ test('invalid context returns a specific error with usable examples before writi
  }
 });
 
+test('Codex quick setup accepts GPT-6.3 Astra with an authorized key', async () => {
+  const result = await runQuick(['codex', 'sk-intl', '--intl', '--model', 'openai/gpt-6.3-astra', '--dry-run', '--json']);
+  assert.equal(result.code, 0, result.stdout + result.stderr);
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.model, 'openai/gpt-6.3-astra');
+  assert.equal(report.results[0].status, 'success');
+});
+
 test('Codex quick setup preserves safe HTTP diagnostics in terminal and JSON without writing', async () => {
   for (const json of [true, false]) {
-    const result = await runQuick(['codex', 'sk-intl', '--intl', '--model', 'openai/gpt-6.3-astra', ...(json ? ['--json'] : [])]);
+    const result = await runQuick(['codex', deniedKey, '--intl', '--model', 'openai/gpt-6.3-astra', ...(json ? ['--json'] : [])]);
     assert.equal(result.code, 1);
     const output = result.stdout + result.stderr;
     assert.doesNotMatch(output, /sk-intl|unsafe-code|upstream-private|127\.0\.0\.1/);
