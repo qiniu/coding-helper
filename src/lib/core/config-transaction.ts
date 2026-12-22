@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { archiveConfiguration } from './rebaseline.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { stateStore, type ToolState } from './state-store.js';
@@ -7,6 +9,16 @@ export interface ConfigEdit { file: string; build: (content: string | undefined)
 interface Entry { file: string; original: string | null; applied: string; before?: string | null; }
 // 仅适配器能证明托管字段未变时，返回保留外部编辑的还原原值；undefined 表示拒绝。
 export type ConfigReconciler = (file: string, current: string, original: string | null, applied: string) => string | null | undefined;
+export interface OverwriteOffer { snapshot: string; files: string[]; }
+export class OverwriteConflict extends Error {
+  constructor(message: string, readonly offer: OverwriteOffer) { super(message); }
+}
+
+interface WriteOptions {
+  extend?: boolean;
+  overwrite?: { snapshot?: string; label: (file: string) => string };
+}
+
 interface TransactionOptions {
   reconcile?: ConfigReconciler;
   conflict?: (file: string) => Error;
@@ -57,9 +69,9 @@ function write(file: string, value: string | undefined, expected: string | undef
   } else safeWriteFile(file, value, 0o600, { content: expected });
 }
 
-// 整组文件校验完成后才写入。文本修改无法可靠推断所有权时停止，绝不覆盖外部编辑。
-export function applyConfigEdits(tool: string, edits: ConfigEdit[], options: TransactionOptions & { extend?: boolean } = {}): void {
-  stateStore.withLock(() => {
+// 整组文件校验完成后才写入。冲突需经用户确认并完成归档才能覆盖。
+export function applyConfigEdits(tool: string, edits: ConfigEdit[], options: TransactionOptions & WriteOptions = {}): string | undefined {
+  return stateStore.withLock(() => {
     if (!edits.length) throw new Error('Configuration transaction requires files.');
     const files = edits.map(edit => canonicalConfigPath(edit.file));
     if (new Set(files).size !== files.length) throw new Error('Duplicate configuration target.');
@@ -72,15 +84,53 @@ export function applyConfigEdits(tool: string, edits: ConfigEdit[], options: Tra
     if (!previous && stateStore.getState(tool)) throw new Error('Legacy state requires recovery before configuration.');
     const before = files.map(readTextFile);
     const interrupted = recordedEntries?.some(entry => Object.hasOwn(entry, 'before'));
+    const conflicts: string[] = [];
     const old = recordedEntries?.map(entry => {
       const current = before[files.indexOf(entry.file)];
       if (current === entry.applied || Object.hasOwn(entry, 'before') && (current ?? null) === entry.before) return entry;
       const original = !interrupted && current !== undefined ? options.reconcile?.(entry.file, current, entry.original, entry.applied) : undefined;
-      if (original === undefined) throw conflictError(options, entry.file);
+      if (original === undefined) {
+        if (!options.overwrite || interrupted || previous?.pending || current === undefined) throw conflictError(options, entry.file);
+        conflicts.push(entry.file);
+        return entry;
+      }
       return { ...entry, original };
     });
     const prior = new Map(old?.map(entry => [entry.file, entry]));
-    const after = edits.map((edit, i) => edit.build(before[i]));
+    // 确认只对预演时的整组文件和恢复记录有效。写入前在锁内重新核对。
+    const overwrite = options.overwrite;
+    let backupDir: string | undefined;
+    const snapshot = overwrite && (conflicts.length || overwrite.snapshot)
+      ? createHash('sha256').update(JSON.stringify([key, previous, files, before])).digest('hex') : undefined;
+    if (overwrite?.snapshot && (!conflicts.length || overwrite.snapshot !== snapshot)) {
+      throw new Error('Configuration changed before writing. Retry.');
+    }
+    let after: string[];
+    try {
+      after = edits.map((edit, i) => edit.build(before[i]));
+    } catch (error) {
+      if (conflicts.length) throw conflictError(options, conflicts[0]);
+      throw error;
+    }
+    if (conflicts.length && overwrite && snapshot && previous) {
+      const conflict = conflictError(options, conflicts[0]);
+      if (!previousFiles.includes(key) || stateStore.getState(tool) ||
+          previousFiles.some(file => before[files.indexOf(file)] === undefined)) throw conflict;
+      if (!overwrite.snapshot) throw new OverwriteConflict(conflict.message, { snapshot, files: conflicts.map(overwrite.label) });
+      const snapshots = new Map(files.map((file, i) => [file, before[i]]));
+      try {
+        // 非 UTF-8 字节不能通过文本快照无损备份。
+        if (files.some((file, i) => before[i] !== undefined && !fs.readFileSync(file).equals(Buffer.from(before[i]!)))) {
+          throw new Error('Invalid text snapshot.');
+        }
+        backupDir = archiveConfiguration(tool, snapshots, { [key]: previous }, 'overwrite');
+      } catch {
+        throw new Error('codex_backup_failed');
+      }
+      if (files.some((file, i) => readTextFile(file) !== before[i])) throw new Error('Configuration changed before writing. Retry.');
+      // 新的还原目标是用户确认覆盖前的完整配置，旧记录保存在归档中。
+      prior.clear();
+    }
     const next: Entry[] = files.map((file, i) => ({ file, original: prior.has(file) ? prior.get(file)!.original : before[i] ?? null, applied: after[i], before: before[i] ?? null }));
     // 日志先落盘，异常退出仍保留原值；普通写入失败回滚本轮
     stateStore.setState(tool, { priors: { ...previous?.priors, files: next } }, key);
@@ -106,6 +156,7 @@ export function applyConfigEdits(tool: string, edits: ConfigEdit[], options: Tra
     }
     // Only discard the before images after every client write succeeds.
     stateStore.setState(tool, { priors: { ...previous?.priors, files: next.map(({ before: _before, ...entry }) => entry) } }, key);
+    return backupDir;
   });
 }
 

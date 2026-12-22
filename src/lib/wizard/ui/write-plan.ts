@@ -11,6 +11,7 @@ import { t } from '../../i18n.js';
 import { logger, withQuietLogs } from '../../../utils/logger.js';
 import { padVisible, stripAnsi, truncate, visibleWidth } from '../../../utils/string-width.js';
 import { uiRenderer, type StepInfo } from './ui-renderer.js';
+import { confirmCodexOverwrite } from './codex-overwrite.js';
 import { checkPrompt, menuPrompt, type MenuEntry } from './prompts.js';
 import { renderToolResults, safeToolFailureReason } from './tool-results.js';
 import { theme } from './theme.js';
@@ -75,7 +76,9 @@ async function apply(items: PlanItem[], persist: boolean, progress?: (item: Plan
   for (const item of items) {
     progress?.(item);
     const context = item.context === undefined ? {} : { [item.tool.name]: item.context ?? 0 };
-    const result = await configManager.withContextWindows(context, () => withQuietLogs(() => applyTool(item.tool, { apiKey: item.connection!.apiKey!, baseUrl: item.connection!.baseUrl, models: item.models ?? configManager.getModels() })));
+    const result = await configManager.withContextWindows(context, () => withQuietLogs(() => applyTool(item.tool, {
+      apiKey: item.connection!.apiKey!, baseUrl: item.connection!.baseUrl, models: item.models ?? configManager.getModels(),
+    }, item.overwriteSnapshot)));
     if (result.status === 'failed') result.reason = safeToolFailureReason(result.reason, 'plan_write_failed');
     if (persist && result.status === 'success') {
       try { configManager.saveToolSettings(item.models ?? {}, context, item.main); }
@@ -154,6 +157,7 @@ function fit(text: string, width: number): string {
   return visibleWidth(text) <= width ? text : theme.subtle(truncate(stripAnsi(text), width));
 }
 
+const OVERWRITE = '__overwrite__';
 const WRITE = '__write__';
 const FILES = '__files__';
 const BACK = '__back__';
@@ -172,9 +176,12 @@ export async function confirmAndWrite(title: string, initial: PlanItem[], untouc
     if (last === undefined || (invalid && last === WRITE)) last = invalid ? 'tool:' + items[0].tool.name : WRITE;
     uiRenderer.renderPage(title, options.step, t('plan_subtitle', { count: String(items.length) }), undefined, { bodyRows: Math.max(18, (options.step ? 2 : 0) + 3 + items.length + 10) });
     // 预演失败仍允许调整计划；只有有效预演才能提交真实写入。
+    const conflict = preview.results.find(result => result.overwriteOffer);
+    if (items.some(item => item.overwriteSnapshot)) uiRenderer.renderWarning(t('codex_overwrite_selected'));
     if (invalid) {
-      renderToolResults(preview.results, undefined, true);
-      uiRenderer.renderHint(t('plan_invalid_hint'));
+      renderToolResults(preview.results.filter(result => !result.overwriteOffer), undefined, true);
+      if (conflict?.overwriteOffer) uiRenderer.renderWarning(t('codex_overwrite_files', { files: conflict.overwriteOffer.files.join(', ') }));
+      else uiRenderer.renderHint(t('plan_invalid_hint'));
       logger.newLine();
     }
     const nameWidth = Math.max(...items.map(item => visibleWidth(item.tool.displayName)));
@@ -191,6 +198,7 @@ export async function confirmAndWrite(title: string, initial: PlanItem[], untouc
       rows.forEach(([label, value], i) => entries.push({ value: `row:${item.tool.name}:${i}`, label: `   ${theme.subtle(label)}`, hint: value, disabled: true }));
     }
     const fileCount = [...preview.files.values()].reduce((sum, changes) => sum + changes.length, 0);
+    if (conflict) entries.push({ value: OVERWRITE, label: t('codex_overwrite_action') });
     entries.push({ separator: '' },
       { value: WRITE, label: theme.brandBold(t('plan_write', { count: String(items.length) })), disabled: invalid },
       { value: FILES, label: t('plan_view_changes'), hint: invalid ? '' : theme.subtle(t('plan_files_count', { count: String(fileCount) })), description: theme.subtle(t('plan_view_changes_hint', { count: String(fileCount) })) },
@@ -222,6 +230,15 @@ export async function confirmAndWrite(title: string, initial: PlanItem[], untouc
       continue;
     }
     if (action === 'right' || action === 'left') continue;
+    if (value === OVERWRITE && conflict?.overwriteOffer) {
+      const offer = conflict.overwriteOffer;
+      if (await confirmCodexOverwrite(offer)) {
+        items = items.map(item => item.tool === conflict.tool ? { ...item, overwriteSnapshot: offer.snapshot } : item);
+        preview = await previewByTool(items);
+      }
+      last = undefined;
+      continue;
+    }
     if (value === FILES) {
       uiRenderer.renderPage(t('plan_files_title'), options.step);
       for (const item of items) {
@@ -239,13 +256,14 @@ export async function confirmAndWrite(title: string, initial: PlanItem[], untouc
       // 调整后光标回到「写入」，与首次进入一致
       last = undefined;
       const edited = await options.edit(selected);
-      if (edited) { items = items.map(item => item === selected ? withBaselineRow({ ...edited, connection: selected.connection }) : item); preview = await previewByTool(items); }
+      if (edited) { items = items.map(item => item === selected ? withBaselineRow({ ...edited, overwriteSnapshot: undefined, connection: selected.connection }) : item); preview = await previewByTool(items); }
       continue;
     }
     if (value !== WRITE || invalid) continue;
     uiRenderer.renderPage(title, options.step);
     const results = await commitWritePlan(items, spinnerProgress());
     renderResultSummary(results);
+    for (const result of results) if (result.backupDir) uiRenderer.renderHint(t('result_backup_dir', { path: displayPath(result.backupDir) }));
     process.exitCode = exitCodeFor(results);
     return results;
   }

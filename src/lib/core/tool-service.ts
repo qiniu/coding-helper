@@ -1,3 +1,4 @@
+import { OverwriteConflict, type OverwriteOffer } from './config-transaction.js';
 import { configManager, type ModelConfig } from '../config.js';
 import { isExternallyModified, rebaselineTool } from './rebaseline.js';
 import type { ITool } from '../tools/base-tool.js';
@@ -11,6 +12,8 @@ export interface ToolResult {
   skippedModels?: string[];
   // 跳过原因是翻译键，失败原因是翻译键或适配器错误信息。
   reason?: string;
+  overwriteOffer?: OverwriteOffer;
+  backupDir?: string;
 }
 
 export interface ToolDetection {
@@ -61,7 +64,7 @@ export function hasSavedToolModelConfig(tool: Pick<ITool, 'name'>, models: Model
 }
 
 // 原值、写入快照和恢复日志仍由各适配器的事务维护，不另写一份按工具名的状态。
-export async function applyTool(tool: ITool, connection?: { apiKey: string; baseUrl: string; models?: ModelConfig }): Promise<ToolResult> {
+export async function applyTool(tool: ITool, connection?: { apiKey: string; baseUrl: string; models?: ModelConfig }, overwriteSnapshot?: string): Promise<ToolResult> {
   if (tool.launchOnly) return { tool, status: 'skipped', reason: 'setup_reason_launch_only' };
   if (isPreview() && tool.supportsPreview !== true) return { tool, status: 'failed', reason: 'setup_preview_unsupported' };
   let apiKey: string | undefined;
@@ -73,16 +76,19 @@ export async function applyTool(tool: ITool, connection?: { apiKey: string; base
     const models = connection?.models ?? configManager.getModels();
     if (tool.requiresModelSelection && !hasSavedToolModelConfig(tool, models)) return { tool, status: 'skipped', reason: 'setup_reason_models_required' };
     // 外部已切到其他服务：直接以当前配置为还原基线（旧记录与当前文件先归档到 backups/），再接入七牛
-    if (isExternallyModified(tool)) {
+    if (!overwriteSnapshot && isExternallyModified(tool)) {
       try { rollbackBaseline = rebaselineTool(tool).rollback; } catch { return { tool, status: 'failed', reason: 'rebaseline_failed' }; }
     }
-    const written = await tool.loadConfig(apiKey, resolved.baseUrl, models);
-    return { tool, status: 'success', ...(written ? { appliedModels: written.appliedModels, skippedModels: written.skippedModels } : {}) };
+    const written = await tool.loadConfig(apiKey, resolved.baseUrl, models, overwriteSnapshot);
+    return { tool, status: 'success', ...written };
   } catch (error) {
     try { rollbackBaseline?.(); }
     catch { return { tool, status: 'failed', reason: 'rebaseline_recovery_failed' }; }
     const message = error instanceof Error ? error.message : String(error);
-    return { tool, status: 'failed', reason: apiKey ? message.split(apiKey).join('[REDACTED]') : message };
+    return {
+      tool, status: 'failed', reason: apiKey ? message.split(apiKey).join('[REDACTED]') : message,
+      ...(error instanceof OverwriteConflict ? { overwriteOffer: error.offer } : {}),
+    };
   }
 }
 

@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { isDeepStrictEqual } from 'node:util';
-import type { ITool } from './base-tool.js';
+import type { ITool, ToolLoadResult } from './base-tool.js';
 import { configManager, type ModelConfig } from '../config.js';
 import { DEFAULT_ENDPOINT, getBaseUrl, isQiniuBaseUrl } from '../endpoints.js';
 import { t } from '../i18n.js';
@@ -106,7 +106,7 @@ export class CodexTool implements ITool {
     }
   }
 
-  async loadConfig(apiKey: string, baseUrl: string, models: ModelConfig): Promise<void> {
+  async loadConfig(apiKey: string, baseUrl: string, models: ModelConfig, overwriteSnapshot?: string): Promise<void | ToolLoadResult> {
     const model = models.codexModel || this.defaultModel;
     const extra: CodexCatalogModel[] = [];
     const slots = { review: slotModel(this.name, 'review', model, models), subagent: slotModel(this.name, 'subagent', model, models), memory: slotModel(this.name, 'memory', model, models) };
@@ -128,18 +128,23 @@ export class CodexTool implements ITool {
     for (const file of generated.keys()) {
       if (!recorded.has(canonicalConfigPath(file)) && readTextFile(file) !== undefined) throw new Error('Codex profile file already exists. Choose another profile name.');
     }
-    applyConfigEdits(this.name, [
+    const backupDir = applyConfigEdits(this.name, [
       { file: CODEX_CONFIG_FILE, build: content => mergeCodexProfiles(mergeCodexConfig(applyCodexSlots(content ?? '', slots), baseUrl, model, CODEX_CATALOG_FILE), profiles, managedProviders) },
       { file: CODEX_AUTH_FILE, build: content => JSON.stringify({ ...parseConfigObject(content), auth_mode: 'apikey', OPENAI_API_KEY: apiKey }, null, 2) + '\n' },
       { file: CODEX_CATALOG_FILE, build: content => { if (content !== undefined) parseConfigObject(content); return buildCodexModelCatalog([...GPT_MODELS, ...extra].map(entry => ({ ...entry, context_length: capContextWindow(entry.context_length, this.name) }))); } },
       ...profileFiles.map(file => ({ file, build: (content: string | undefined) => {
         // 用事务内快照确认新文件仍未被外部创建，禁止接管用户文件。
         if (!recorded.has(canonicalConfigPath(file)) && content !== undefined) throw new Error('Codex profile file already exists. Choose another profile name.');
+        if (overwriteSnapshot && content !== undefined) validateToml(content);
         const next = generated.get(file) ?? content;
         if (next === undefined) throw new Error('Recorded Codex profile file is missing. Restore before retrying.');
         return next;
       } })),
-    ], { extend: true, ...codexTransactionOptions(managedProviders) });
+    ], {
+      extend: true, ...codexTransactionOptions(managedProviders),
+      overwrite: { snapshot: overwriteSnapshot, label: codexFileLabel },
+    });
+    if (backupDir) return { backupDir, appliedModels: [model], skippedModels: [] };
   }
 
   async unloadConfig(): Promise<void> { this.clearModelConfig(); }
@@ -385,6 +390,10 @@ function recordedProviders(files: string[]): Set<string> {
   return new Set(files.filter(file => file.endsWith('.config.toml')).map(file => codexProviderName(path.basename(file).slice(3, -'.config.toml'.length))));
 }
 
+function codexFileLabel(file: string): string {
+  return file === canonicalConfigPath(CODEX_CATALOG_FILE) ? 'model-catalogs/qnaigc.json' : path.basename(file);
+}
+
 function codexTransactionOptions(providers: ReadonlySet<string>) {
   return {
     reconcile(file: string, current: string, original: string | null, applied: string) {
@@ -393,7 +402,7 @@ function codexTransactionOptions(providers: ReadonlySet<string>) {
     },
     conflict(file: string) {
       // 只传递事务已验证的文件名，不输出绝对路径、配置正文或解析异常。
-      const name = file === canonicalConfigPath(CODEX_CATALOG_FILE) ? 'model-catalogs/qnaigc.json' : path.basename(file);
+      const name = codexFileLabel(file);
       return new Error(`~/.codex/${name} changed since loading. Keep recovery records and restore a trusted backup before retrying.`);
     },
   };
@@ -538,7 +547,7 @@ function archivedCodexProfileFiles(candidates: string[], recorded: ReadonlySet<s
   const current = parse(readTextFile(CODEX_CONFIG_FILE) ?? '');
   const configFile = canonicalConfigPath(CODEX_CONFIG_FILE);
   const found: string[] = [];
-  for (const name of fs.readdirSync(root).filter(name => name.startsWith('rebaseline-codex-'))) {
+  for (const name of fs.readdirSync(root).filter(name => name.startsWith('rebaseline-codex-') || name.startsWith('overwrite-codex-'))) {
     const content = readTextFile(path.join(root, name, 'manifest.json'));
     if (!content) continue;
     let manifest: unknown;

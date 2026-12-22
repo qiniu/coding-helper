@@ -11,6 +11,7 @@ import { parseQuickArgs, pickApiKey, pickModel } from '../lib/core/quick-args.js
 import { modelConfigFor, savedModelFor, mergeModelConfigs } from '../lib/core/model-mapping.js';
 import { applyTool, exitCodeFor, type ToolResult } from '../lib/core/tool-service.js';
 import { previewWrites, publicPlannedChanges } from '../lib/core/safe-write.js';
+import { confirmCodexOverwrite } from '../lib/wizard/ui/codex-overwrite.js';
 import type { ITool } from '../lib/tools/base-tool.js';
 import { promptHelper } from '../lib/wizard/ui/prompt-helper.js';
 import { uiRenderer } from '../lib/wizard/ui/ui-renderer.js';
@@ -105,7 +106,15 @@ export async function quickCommand(target: string, rest: string[], options: Quic
       for (const { tool, models } of plans) {
         const apply = async (): Promise<ToolResult> => {
           if (tool.launchOnly) return { tool, status: 'success' };
-          return applyTool(tool, { apiKey, baseUrl, models });
+          const connection = { apiKey, baseUrl, models };
+          const result = await applyTool(tool, connection);
+          if (result.overwriteOffer && !options.json && !options.dryRun && process.stdin.isTTY && process.stdout.isTTY
+            && await confirmCodexOverwrite(result.overwriteOffer)) {
+            const written = await applyTool(tool, connection, result.overwriteOffer.snapshot);
+            if (written.backupDir) uiRenderer.renderHint(t('result_backup_dir', { path: written.backupDir }));
+            return written;
+          }
+          return result;
         };
         applied.push(await (options.json || options.dryRun ? withQuietLogs(apply) : apply()));
       }
